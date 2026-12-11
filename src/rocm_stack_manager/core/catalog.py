@@ -926,7 +926,7 @@ def _v2_observation_candidates(
             "is_latest": bool(rec.get("is_latest")),
             "record_kind": record_kind,
             "status": "artifact_available" if artifact_available else "artifact_unavailable",
-            "lifecycle": "current" if rec.get("is_latest") else "historical",
+            "lifecycle": "current" if artifact_available else "historical",
             "python_tag": python_tag,
             "python_compatibility": python_compatibility,
             "resolver_status": "not_collected",

@@ -265,6 +265,85 @@ class CatalogV2Tests(unittest.TestCase):
         self.assertEqual(len(cands), 1)
         self.assertEqual(cands[0]["candidate_kind"], "installable")
 
+    def test_older_currently_available_stable_version_remains_selectable(self):
+        catalog = _v2_catalog()
+        catalog["_package_observations"]["packages"].extend(
+            [
+                {
+                    "id": "therock:windows:stable:torch:2.14.0+rocm10.2.0",
+                    "distribution_family": "therock",
+                    "platform": "windows",
+                    "channel": "stable",
+                    "record_kind": "active",
+                    "availability": "available",
+                    "is_latest": False,
+                    "package_name": "torch",
+                    "version": "2.14.0+rocm10.2.0",
+                    "rocm_version": "10.2.0",
+                    "source_id": "packages-stable",
+                    "first_observed_at": "2026-12-11T17:01:44Z",
+                    "last_observed_at": "2026-12-11T17:01:44Z",
+                    "observed_device_packages": {"gfx1100": ["amd-torch-device-gfx1100"]},
+                    "artifacts": [
+                        {
+                            "filename": "torch-2.14.0+rocm10.2.0-cp312-cp312-win_amd64.whl",
+                            "url": "https://stable.repo.amd.com/rocm/whl-next/torch/torch-2.14.0%2Brocm10.2.0-cp312-cp312-win_amd64.whl",
+                            "sha256": None,
+                            "python_tag": "cp312",
+                            "abi_tag": "cp312",
+                            "platform_tag": "win_amd64",
+                            "availability": "available",
+                            "metadata_status": "not_published",
+                            "metadata": None,
+                        }
+                    ],
+                },
+                {
+                    "id": "therock:windows:stable:amd-torch-device-gfx1100:2.14.0+rocm10.2.0",
+                    "distribution_family": "therock",
+                    "platform": "windows",
+                    "channel": "stable",
+                    "record_kind": "active",
+                    "availability": "available",
+                    "is_latest": False,
+                    "package_name": "amd-torch-device-gfx1100",
+                    "version": "2.14.0+rocm10.2.0",
+                    "rocm_version": "10.2.0",
+                    "source_id": "packages-stable",
+                    "first_observed_at": "2026-12-11T17:01:44Z",
+                    "last_observed_at": "2026-12-11T17:01:44Z",
+                    "observed_device_packages": {},
+                    "artifacts": [
+                        {
+                            "filename": "amd_torch_device_gfx1100-2.14.0+rocm10.2.0-cp312-cp312-win_amd64.whl",
+                            "url": "https://stable.repo.amd.com/rocm/whl-next/amd-torch-device-gfx1100/amd_torch_device_gfx1100-2.14.0%2Brocm10.2.0-cp312-cp312-win_amd64.whl",
+                            "sha256": None,
+                            "python_tag": "cp312",
+                            "abi_tag": "cp312",
+                            "platform_tag": "win_amd64",
+                            "availability": "available",
+                            "metadata_status": "not_published",
+                            "metadata": None,
+                        }
+                    ],
+                },
+            ]
+        )
+
+        candidates = iter_candidates(
+            catalog,
+            platform="windows",
+            gfx="gfx1100",
+            channel="stable",
+            python_tag="cp312",
+            lifecycle="current",
+        )
+        by_ver = {c["torch_version"]: c for c in candidates}
+        self.assertEqual(set(by_ver), {"2.15.0+rocm10.2.0", "2.14.0+rocm10.2.0"})
+        self.assertTrue(by_ver["2.15.0+rocm10.2.0"]["is_latest"])
+        self.assertFalse(by_ver["2.14.0+rocm10.2.0"]["is_latest"])
+        self.assertEqual(by_ver["2.14.0+rocm10.2.0"]["candidate_kind"], "installable")
+
 
 if __name__ == "__main__":
     unittest.main()
