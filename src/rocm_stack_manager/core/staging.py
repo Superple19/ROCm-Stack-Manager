@@ -90,11 +90,27 @@ def stage_candidate(
             for name, info in expected_artifacts.items()
             if isinstance(info, dict) and info.get("version")
         }
-    if expected_packages and not candidate.get("wheel_urls"):
-        sources: tuple[str, ...] = tuple(
+    if expected_artifacts and not candidate.get("wheel_urls"):
+        resolved_urls = [
+            str(info["url"])
+            for _name, info in sorted(expected_artifacts.items())
+            if isinstance(info, dict) and isinstance(info.get("url"), str) and info["url"].startswith(("https://", "http://"))
+        ]
+        if len(resolved_urls) == len(expected_artifacts):
+            sources: tuple[str, ...] = tuple(resolved_urls)
+            use_direct_resolved_urls = True
+        else:
+            use_direct_resolved_urls = False
+            sources = tuple(
+                f"{name}=={version}" for name, version in sorted((expected_packages or {}).items())
+            )
+    elif expected_packages and not candidate.get("wheel_urls"):
+        use_direct_resolved_urls = False
+        sources = tuple(
             f"{name}=={version}" for name, version in sorted(expected_packages.items())
         )
     else:
+        use_direct_resolved_urls = False
         source_values = candidate.get("wheel_urls") or candidate.get("package_specs") or ()
         sources = tuple(str(value) for value in source_values)
     if not sources:
@@ -120,9 +136,9 @@ def stage_candidate(
         "--no-input",
         "--disable-pip-version-check",
     ]
-    if candidate.get("index_url") and not candidate.get("wheel_urls"):
+    if candidate.get("index_url") and not candidate.get("wheel_urls") and not use_direct_resolved_urls:
         command.extend(("--index-url", candidate["index_url"]))
-    if expected_packages and not candidate.get("wheel_urls"):
+    if (expected_packages or expected_artifacts) and not candidate.get("wheel_urls"):
         command.append("--no-deps")
     command.extend(sources)
     try:
@@ -202,13 +218,21 @@ def stage_candidate(
                     f"expected {expected_filename}, got {item['filename']}"
                 )
             expected_sha256 = expected_info.get("sha256")
-            if expected_sha256 and str(item["sha256"]).lower() != str(expected_sha256).lower():
+            if expected_sha256:
+                if str(item["sha256"]).lower() != str(expected_sha256).lower():
+                    raise StagingError(
+                        f"staged artifact sha256 drifted from resolver result for {pkg_key}: "
+                        f"expected {expected_sha256}, got {item['sha256']}"
+                    )
+                if item["source"] is None and expected_info.get("url"):
+                    item["source"] = expected_info["url"]
+            elif use_direct_resolved_urls and expected_info.get("url"):
+                if item["source"] is None:
+                    item["source"] = expected_info["url"]
+            elif expected_info.get("url"):
                 raise StagingError(
-                    f"staged artifact sha256 drifted from resolver result for {pkg_key}: "
-                    f"expected {expected_sha256}, got {item['sha256']}"
+                    f"resolver report omitted SHA-256 for {pkg_key}; refusing unverified source attribution"
                 )
-            if item["source"] is None and expected_info.get("url"):
-                item["source"] = expected_info["url"]
     requirements_path.write_text(_requirements(files), encoding="utf-8")
     manifest = {
         "schema_version": 1,

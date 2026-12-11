@@ -213,6 +213,22 @@ def _copy_verified_owned_artifact(owned_entry: dict | None, expected_version: st
     return True
 
 
+def _direct_url_archive_sha256(direct_doc: object) -> str | None:
+    if not isinstance(direct_doc, dict):
+        return None
+    archive_info = direct_doc.get("archive_info")
+    if not isinstance(archive_info, dict):
+        return None
+    hashes = archive_info.get("hashes")
+    if isinstance(hashes, dict) and isinstance(hashes.get("sha256"), str) and hashes["sha256"].strip():
+        return hashes["sha256"].strip().lower()
+    raw_hash = archive_info.get("hash")
+    if isinstance(raw_hash, str) and raw_hash.lower().startswith("sha256="):
+        digest = raw_hash.split("=", 1)[1].strip().lower()
+        return digest or None
+    return None
+
+
 def stage_backup_wheelhouse(
     target,
     backup,
@@ -240,6 +256,7 @@ def stage_backup_wheelhouse(
 
     remaining_specs: list[str] = []
     direct_urls: list[str] = []
+    direct_expected_hashes: dict[str, str] = {}
     for pkg, ver in sorted(expected.items()):
         if _copy_verified_owned_artifact(owned_map.get(pkg), ver, artifacts_path):
             continue
@@ -256,6 +273,9 @@ def stage_backup_wheelhouse(
             url = direct_doc.get("url") if isinstance(direct_doc, dict) else None
             if isinstance(url, str) and url.startswith(("https://", "http://")):
                 direct_urls.append(url)
+                expected_direct_sha = _direct_url_archive_sha256(direct_doc)
+                if expected_direct_sha:
+                    direct_expected_hashes[pkg] = expected_direct_sha
                 continue
         remaining_specs.append(f"{pkg}=={ver}")
 
@@ -308,12 +328,20 @@ def stage_backup_wheelhouse(
             shutil.rmtree(root, ignore_errors=True)
             raise BackupError(f"pre-change archive contains conflicting versions for {package}")
         archived[package] = version
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        expected_direct_sha = direct_expected_hashes.get(package)
+        if expected_direct_sha and digest.lower() != expected_direct_sha.lower():
+            shutil.rmtree(root, ignore_errors=True)
+            raise BackupError(
+                f"pre-change archive hash mismatch against direct_url.json for {package}: "
+                f"expected {expected_direct_sha}, got {digest}"
+            )
         files.append(
             {
                 "filename": path.name,
                 "package": package,
                 "version": version,
-                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "sha256": digest,
             }
         )
     if archived != expected:

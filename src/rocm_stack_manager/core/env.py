@@ -6,9 +6,14 @@ import os
 def clean_environment(target):
     """Return a copy of os.environ isolated to the selected target environment."""
 
-    environment = os.environ.copy()
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith("PIP_")
+    }
     for name in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "ROCM_PATH", "ROCM_HOME", "HIP_PATH"):
         environment.pop(name, None)
+    environment["PIP_CONFIG_FILE"] = os.devnull
     local_paths = [
         target.root,
         target.python_executable.parent if target.python_executable else None,

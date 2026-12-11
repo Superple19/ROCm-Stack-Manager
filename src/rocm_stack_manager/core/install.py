@@ -90,7 +90,7 @@ def read_owned_packages(target) -> set[str]:
 
 
 def revalidate_owned_document(target, *, installed_records: dict[str, dict] | None = None) -> dict:
-    """Revalidate recorded ownership against installed versions and PEP 376 RECORD SHA-256."""
+    """Fail-closed ownership revalidation requiring both version and PEP 376 RECORD SHA-256."""
 
     doc = read_ownership_document(target)
     if not doc["packages"] and not doc["staged_artifacts"]:
@@ -98,17 +98,19 @@ def revalidate_owned_document(target, *, installed_records: dict[str, dict] | No
     if installed_records is None:
         installed_records = probe_installed_package_records(target)
     if installed_records is None:
-        return doc
+        return {**doc, "packages": {}, "staged_artifacts": {}}
 
     def _matches(pkg: str, rec: dict) -> bool:
         inst = installed_records.get(pkg)
         if not isinstance(inst, dict):
             return False
         recorded_ver = rec.get("version")
-        if recorded_ver is not None and str(inst.get("version") or "") != str(recorded_ver):
-            return False
         recorded_rec_sha = rec.get("record_sha256")
-        if recorded_rec_sha is not None and inst.get("record_sha256") != recorded_rec_sha:
+        if not (isinstance(recorded_ver, str) and recorded_ver and isinstance(recorded_rec_sha, str) and recorded_rec_sha):
+            return False
+        if str(inst.get("version") or "") != recorded_ver:
+            return False
+        if inst.get("record_sha256") != recorded_rec_sha:
             return False
         return True
 
@@ -371,6 +373,26 @@ def apply_install(
         "--no-input",
         *staged.install_command,
     )
+    def _run_verified_rollback(base_output: str, returncode: int) -> InstallResult:
+        rollback = apply_restore(target, backup, timeout=timeout)
+        if rollback.returncode == 0:
+            write_ownership_document(target, pre_owned_doc, candidate_id=f"rollback:{backup.path.name}")
+            rollback_note = f"\nAutomatic rollback status: returncode=0\n{rollback.output}"
+        else:
+            rollback_note = (
+                f"\nAutomatic rollback FAILED (returncode={rollback.returncode}); "
+                f"ownership manifest was NOT overwritten:\n{rollback.output}"
+            )
+        return InstallResult(
+            plan=plan,
+            applied=True,
+            returncode=returncode,
+            backup_path=str(backup.path),
+            staging_path=str(staged.root),
+            staged_command=staged_command,
+            output=base_output + rollback_note,
+        )
+
     stale_packages = _stale_managed_packages(target, candidate, staged, owned=set(pre_owned_doc["packages"]))
     output_prefix = ""
     if stale_packages:
@@ -386,26 +408,10 @@ def apply_install(
                 timeout=timeout,
             )
         except (OSError, subprocess.TimeoutExpired) as error:
-            return InstallResult(
-                plan=plan,
-                applied=True,
-                returncode=1,
-                backup_path=str(backup.path),
-                staging_path=str(staged.root),
-                staged_command=staged_command,
-                output=f"stale package cleanup failed: {type(error).__name__}: {error}",
-            )
+            return _run_verified_rollback(f"stale package cleanup failed: {type(error).__name__}: {error}", 1)
         cleanup_output = (cleanup.stdout or "") + (cleanup.stderr or "")
         if cleanup.returncode != 0:
-            return InstallResult(
-                plan=plan,
-                applied=True,
-                returncode=cleanup.returncode,
-                backup_path=str(backup.path),
-                staging_path=str(staged.root),
-                staged_command=staged_command,
-                output=f"stale package cleanup failed:\n{cleanup_output}",
-            )
+            return _run_verified_rollback(f"stale package cleanup failed:\n{cleanup_output}", cleanup.returncode)
         output_prefix = f"Removed stale packages: {', '.join(stale_packages)}\n"
     try:
         completed = subprocess.run(
@@ -418,20 +424,7 @@ def apply_install(
             timeout=timeout,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        rollback_note = ""
-        if stale_packages:
-            rollback = apply_restore(target, backup, timeout=timeout)
-            write_ownership_document(target, pre_owned_doc, candidate_id=f"rollback:{backup.path.name}")
-            rollback_note = f"\nAutomatic rollback status: returncode={rollback.returncode}\n"
-        return InstallResult(
-            plan=plan,
-            applied=True,
-            returncode=1,
-            backup_path=str(backup.path),
-            staging_path=str(staged.root),
-            staged_command=staged_command,
-            output=output_prefix + f"{type(error).__name__}: {error}" + rollback_note,
-        )
+        return _run_verified_rollback(output_prefix + f"{type(error).__name__}: {error}", 1)
     output = output_prefix + (completed.stdout or "") + (completed.stderr or "")
     if completed.returncode == 0:
         post_records = probe_installed_package_records(target)
@@ -442,19 +435,16 @@ def apply_install(
             staged=staged,
             installed_records=post_records,
         )
-    elif stale_packages:
-        rollback = apply_restore(target, backup, timeout=timeout)
-        write_ownership_document(target, pre_owned_doc, candidate_id=f"rollback:{backup.path.name}")
-        output += f"\nAutomatic rollback status: returncode={rollback.returncode}\n{rollback.output}"
-    return InstallResult(
-        plan=plan,
-        applied=True,
-        returncode=completed.returncode,
-        backup_path=str(backup.path),
-        staging_path=str(staged.root),
-        staged_command=staged_command,
-        output=output,
-    )
+        return InstallResult(
+            plan=plan,
+            applied=True,
+            returncode=0,
+            backup_path=str(backup.path),
+            staging_path=str(staged.root),
+            staged_command=staged_command,
+            output=output,
+        )
+    return _run_verified_rollback(output, completed.returncode)
 
 
 def build_restore_plan(target, backup):
