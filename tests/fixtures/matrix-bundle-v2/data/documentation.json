@@ -1,0 +1,13 @@
+{
+  "framework_compatibility": [],
+  "last_observed_at": "2026-12-11T17:01:44Z",
+  "platforms": {
+    "windows": {
+      "release_support": [],
+      "therock_status": []
+    }
+  },
+  "products": [],
+  "schema_version": 2,
+  "sources": {}
+}

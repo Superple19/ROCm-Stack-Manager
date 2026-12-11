@@ -1,0 +1,27 @@
+{
+  "generated_at": "2026-12-11T17:01:44Z",
+  "schema_version": 2,
+  "sources": {},
+  "targets": [
+    {
+      "gfx": "gfx1100",
+      "platforms": {
+        "windows": {
+          "package_channels": {
+            "stable": {
+              "all_device_packages_available": true,
+              "rocm_device_version": "10.2.0",
+              "source_id": "packages-stable",
+              "torch_device_version": "2.15.0+rocm10.2.0",
+              "torchaudio_version": "2.11.1+rocm10.2.0",
+              "torchvision_device_version": "0.29.2+rocm10.2.0"
+            }
+          }
+        }
+      },
+      "products": [
+        "Radeon RX 7900 XTX"
+      ]
+    }
+  ]
+}

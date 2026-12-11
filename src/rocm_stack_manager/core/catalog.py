@@ -33,32 +33,24 @@ class CatalogError(ValueError):
 
 MATRIX_CATALOG_URL_ENV = "ROCM_MATRIX_CATALOG_URL"
 _SHA256_LENGTH = 64
-BUNDLE_CONTRACT_VERSION = 1
-SUPPORTED_BUNDLE_CONTRACT_VERSIONS = frozenset({1, 2})
+BUNDLE_CONTRACT_VERSION = 2
+SUPPORTED_BUNDLE_CONTRACT_VERSIONS = frozenset({2})
 BUNDLE_MANIFEST_PATH = "manifest.json"
-BUNDLE_MANIFEST_SCHEMA_PATH = "schemas/catalog-bundle.schema.json"
+BUNDLE_MANIFEST_SCHEMA_PATH = "schemas/catalog-bundle-v2.schema.json"
 BUNDLE_MANIFEST_SCHEMA_PATHS = {
-    1: "schemas/catalog-bundle.schema.json",
     2: "schemas/catalog-bundle-v2.schema.json",
 }
 BUNDLE_CACHE_POINTER = "bundle-current.json"
 REQUIRED_BUNDLE_ARTIFACT_IDS = {
     "catalog",
+    "package_observations",
     "compatibility_matrix",
-    "package_history",
+    "documentation",
+    "version_history",
     "extension_catalog",
-    "comfyui_profile",
 }
 REQUIRED_BUNDLE_ARTIFACT_IDS_BY_CONTRACT = {
-    1: REQUIRED_BUNDLE_ARTIFACT_IDS,
-    2: {
-        "catalog",
-        "package_observations",
-        "compatibility_matrix",
-        "documentation",
-        "version_history",
-        "extension_catalog",
-    },
+    2: REQUIRED_BUNDLE_ARTIFACT_IDS,
 }
 
 
@@ -551,8 +543,6 @@ def load_catalog(path):
                 matrix["_package_snapshots"][artifact_id] = loaded_artifact
             elif artifact_id == "package_observations":
                 matrix["_package_observations"] = loaded_artifact
-            elif artifact_id == "package_history":
-                matrix["_historical_candidates"] = loaded_artifact.get("candidates", [])
             elif artifact_id == "extension_catalog":
                 matrix["_extension_catalog"] = loaded_artifact
             elif artifact_id.startswith("collection_status:"):
@@ -998,14 +988,9 @@ def iter_candidates(
     candidates = []
 
     def include(candidate):
-        if distribution_family:
-            if candidate.get("distribution_family") != distribution_family:
-                return False
-        elif (
-            candidate.get("distribution_family") == "legacy"
-            and lifecycle != "historical"
-            and rocm_version is None
-        ):
+        if candidate.get("distribution_family") == "legacy":
+            return False
+        if distribution_family and candidate.get("distribution_family") != distribution_family:
             return False
         if lifecycle and candidate.get("lifecycle") != lifecycle:
             return False

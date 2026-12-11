@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Superple19/ROCm-Evidence-Matrix/schemas/catalog-bundle.schema.json",
-  "title": "ROCm catalog bundle manifest",
+  "$id": "https://github.com/Superple19/rocm-evidence-matrix/schemas/catalog-bundle-v2.schema.json",
+  "title": "ROCm catalog bundle manifest (Contract v2)",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -18,7 +18,7 @@
       "pattern": "^[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}$"
     },
     "contract_version": {
-      "const": 1
+      "const": 2
     },
     "matrix_commit": {
       "type": "string",

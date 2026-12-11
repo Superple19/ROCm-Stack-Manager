@@ -18,7 +18,7 @@ from rocm_stack_manager.core.detection import detect_target
 from rocm_stack_manager.core.planning import PlanningError, build_plan
 
 
-BUNDLE_FIXTURE = Path(__file__).parent / "fixtures" / "matrix-bundle-v1"
+BUNDLE_FIXTURE = Path(__file__).parent / "fixtures" / "matrix-bundle-v2"
 
 
 def _bundle_bytes():
@@ -125,7 +125,7 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(fetch.call_count, 1)
             pointer = json.loads((cache_root / "bundle-current.json").read_text(encoding="utf-8"))
             self.assertEqual(pointer["source"], url)
-            self.assertEqual(pointer["bundle_version"], "2026.09.07")
+            self.assertEqual(pointer["bundle_version"], "2026.12.11")
             self.assertTrue((cache_root / pointer["path"] / "manifest.json").is_file())
             self.assertTrue(load_catalog(first)["_comfyui_profile"])
 
@@ -370,8 +370,7 @@ class CatalogTests(unittest.TestCase):
             python_tag="cp312",
             distribution_family="legacy",
         )
-        self.assertEqual(len(legacy_candidates), 1)
-        self.assertEqual(legacy_candidates[0]["lifecycle"], "historical")
+        self.assertEqual(legacy_candidates, [])
 
     def test_profile_distinguishes_unverified_from_incompatible(self):
         from rocm_stack_manager.core.profile import evaluate_candidate
@@ -483,9 +482,7 @@ class CatalogTests(unittest.TestCase):
             python_tag="cp312",
         )
 
-        self.assertEqual(len(legacy), 1)
-        self.assertEqual(legacy[0]["distribution_family"], "legacy")
-        self.assertEqual(legacy[0]["lifecycle"], "historical")
+        self.assertEqual(legacy, [])
 
     def test_newer_versions_sort_before_older_versions(self):
         catalog = _matrix()
@@ -707,7 +704,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(visible), 1)
         self.assertEqual(visible[0]["python_compatibility"], "incompatible")
 
-    def test_exposes_historical_candidate_by_exact_rocm_version(self):
+    def test_excludes_legacy_candidates_even_by_exact_rocm_version(self):
         catalog = _matrix()
         catalog["_historical_candidates"] = [
             {
@@ -734,40 +731,7 @@ class CatalogTests(unittest.TestCase):
             python_tag="cp312",
         )
 
-        self.assertEqual(len(candidates), 1)
-        self.assertEqual(candidates[0]["distribution_family"], "legacy")
-        self.assertEqual(candidates[0]["python_compatibility"], "compatible")
-        self.assertEqual(candidates[0]["wheel_urls"], ["https://example.test/torch.whl"])
-
-    def test_adds_legacy_rocm_source_artifact(self):
-        catalog = _matrix()
-        catalog["_historical_candidates"] = [
-            {
-                "id": "legacy:stable:7.2.1:gfx1201",
-                "distribution_family": "legacy",
-                "platform": "windows",
-                "channel": "stable",
-                "rocm_version": "7.2.1",
-                "torch_version": "2.9.1+rocm7.2.1",
-                "torchvision_version": "0.24.1+rocm7.2.1",
-                "python_tags": ["cp312"],
-                "available_gfx_targets": ["gfx1201"],
-                "artifact_available": True,
-                "wheel_urls": [
-                    "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl"
-                ],
-            }
-        ]
-
-        candidate = iter_candidates(
-            catalog,
-            platform="windows",
-            gfx="gfx1201",
-            rocm_version="7.2.1",
-            python_tag="cp312",
-        )[0]
-
-        self.assertEqual(candidate["wheel_urls"][0], "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm-7.2.1.tar.gz")
+        self.assertEqual(candidates, [])
 
     def test_plan_rejects_unavailable_candidate(self):
         candidate = iter_candidates(

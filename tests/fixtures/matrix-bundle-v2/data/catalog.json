@@ -1,0 +1,52 @@
+{
+  "artifacts": [
+    {
+      "id": "package_observations",
+      "path": "data/package-observations.json",
+      "schema": "schemas/package-observations.schema.json",
+      "schema_version": 1,
+      "sha256": "786e7bfea715ba3dd77a0afb3193da64eafc3b72c730c2dddc9a680e0d43e2a9"
+    },
+    {
+      "id": "compatibility_matrix",
+      "path": "data/matrix.json",
+      "schema": "schemas/compatibility-matrix-v2.schema.json",
+      "schema_version": 2,
+      "sha256": "86ca674ecb7477cb9bd8f3809efdfdc009ec1c29d24f726e8984164e3e70fbd4"
+    },
+    {
+      "id": "documentation",
+      "path": "data/documentation.json",
+      "schema": "schemas/documentation-snapshot-v2.schema.json",
+      "schema_version": 2,
+      "sha256": "e7badb82ad5677ec5412443e55a97767ed041c620452faa2abdd8ed803ec971c"
+    },
+    {
+      "id": "version_history",
+      "path": "data/version-history.json",
+      "schema": "schemas/version-history-v2.schema.json",
+      "schema_version": 2,
+      "sha256": "2719acf8e43033699841a1748e7b83226c3afe1635491773a756bb9580df0540"
+    },
+    {
+      "id": "extension_catalog",
+      "path": "data/extensions/catalog.json",
+      "schema": "schemas/extension-catalog.schema.json",
+      "schema_version": 1,
+      "sha256": "8844dd3a17887242dcba5e289b8114d091fd85306d2127832ae774ef8f7f7b1d"
+    }
+  ],
+  "dimensions": {
+    "channels": [
+      "stable"
+    ],
+    "distribution_families": [
+      "therock"
+    ],
+    "platforms": [
+      "windows"
+    ]
+  },
+  "generated_at": "2026-12-11T17:01:44Z",
+  "schema_version": 2
+}

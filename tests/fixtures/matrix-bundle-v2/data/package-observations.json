@@ -1,0 +1,79 @@
+{
+  "generated_at": "2026-12-11T17:01:44Z",
+  "packages": [
+    {
+      "artifacts": [
+        {
+          "abi_tag": "cp312",
+          "availability": "available",
+          "filename": "torch-2.15.0+rocm10.2.0-cp312-cp312-win_amd64.whl",
+          "metadata": null,
+          "metadata_status": "not_published",
+          "platform_tag": "win_amd64",
+          "python_tag": "cp312",
+          "sha256": null,
+          "url": "https://stable.repo.amd.com/rocm/whl-next/torch/torch-2.15.0%2Brocm10.2.0-cp312-cp312-win_amd64.whl"
+        }
+      ],
+      "availability": "available",
+      "channel": "stable",
+      "distribution_family": "therock",
+      "first_observed_at": "2026-12-11T17:01:44Z",
+      "id": "therock:windows:stable:torch:2.15.0+rocm10.2.0",
+      "is_latest": true,
+      "last_observed_at": "2026-12-11T17:01:44Z",
+      "observed_device_packages": {
+        "gfx1100": [
+          "amd-torch-device-gfx1100"
+        ]
+      },
+      "package_name": "torch",
+      "platform": "windows",
+      "record_kind": "active",
+      "rocm_version": "10.2.0",
+      "source_id": "packages-stable",
+      "version": "2.15.0+rocm10.2.0"
+    },
+    {
+      "artifacts": [
+        {
+          "abi_tag": "cp312",
+          "availability": "available",
+          "filename": "amd_torch_device_gfx1100-2.15.0+rocm10.2.0-cp312-cp312-win_amd64.whl",
+          "metadata": null,
+          "metadata_status": "not_published",
+          "platform_tag": "win_amd64",
+          "python_tag": "cp312",
+          "sha256": null,
+          "url": "https://stable.repo.amd.com/rocm/whl-next/amd-torch-device-gfx1100/amd_torch_device_gfx1100-2.15.0%2Brocm10.2.0-cp312-cp312-win_amd64.whl"
+        }
+      ],
+      "availability": "available",
+      "channel": "stable",
+      "distribution_family": "therock",
+      "first_observed_at": "2026-12-11T17:01:44Z",
+      "id": "therock:windows:stable:amd-torch-device-gfx1100:2.15.0+rocm10.2.0",
+      "is_latest": true,
+      "last_observed_at": "2026-12-11T17:01:44Z",
+      "observed_device_packages": {},
+      "package_name": "amd-torch-device-gfx1100",
+      "platform": "windows",
+      "record_kind": "active",
+      "rocm_version": "10.2.0",
+      "source_id": "packages-stable",
+      "version": "2.15.0+rocm10.2.0"
+    }
+  ],
+  "schema_version": 1,
+  "sources": {
+    "packages-stable": {
+      "channel": "stable",
+      "collection_status": "passed",
+      "distribution_family": "therock",
+      "id": "packages-stable",
+      "observed_at": "2026-12-11T17:01:44Z",
+      "platform": "windows",
+      "url": "https://stable.repo.amd.com/rocm/whl-next/"
+    }
+  }
+}

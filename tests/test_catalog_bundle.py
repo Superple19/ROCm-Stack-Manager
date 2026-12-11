@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from rocm_stack_manager.core.catalog import CatalogError, ensure_catalog, iter_candidates, load_catalog
 
 
-BUNDLE_FIXTURE = Path(__file__).parent / "fixtures" / "matrix-bundle-v1"
+BUNDLE_FIXTURE = Path(__file__).parent / "fixtures" / "matrix-bundle-v2"
 
 
 def _zip_fixture(destination, transform=None):
@@ -23,19 +23,18 @@ def _zip_fixture(destination, transform=None):
 
 
 class CatalogBundleTests(unittest.TestCase):
-    def test_directory_bundle_loads_catalog_profile_history_and_candidates(self):
+    def test_directory_bundle_loads_catalog_profile_observations_and_candidates(self):
         catalog_path = ensure_catalog(bundle_path=BUNDLE_FIXTURE)
         catalog = load_catalog(catalog_path)
 
         self.assertEqual(catalog["_comfyui_profile"]["id"], "comfyui")
-        self.assertGreater(len(catalog["_historical_candidates"]), 0)
+        self.assertIsNotNone(catalog["_package_observations"])
         self.assertTrue(
             iter_candidates(
                 catalog,
                 platform="windows",
-                gfx="gfx1250",
-                include_unavailable=True,
-                include_incompatible=True,
+                gfx="gfx1100",
+                python_tag="cp312",
             )
         )
 
@@ -64,9 +63,9 @@ class CatalogBundleTests(unittest.TestCase):
             with self.assertRaises(CatalogError):
                 ensure_catalog(bundle_path=broken, cache_dir=Path(directory) / "cache")
 
-    def test_bundle_rejects_contract_path_and_compatibility_failures(self):
+    def test_bundle_rejects_v1_contract_path_and_compatibility_failures(self):
         transforms = (
-            lambda manifest: {**manifest, "contract_version": 2},
+            lambda manifest: {**manifest, "contract_version": 1},
             lambda manifest: {
                 **manifest,
                 "artifacts": [{**manifest["artifacts"][0], "path": "../escape.json"}, *manifest["artifacts"][1:]],

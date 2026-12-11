@@ -171,7 +171,7 @@ class CliTests(unittest.TestCase):
     def test_catalog_status_reports_freshness_and_failures(self):
         import json
 
-        fixture = Path(__file__).parent / "fixtures" / "matrix-bundle-v1" / "data" / "catalog.json"
+        fixture = Path(__file__).parent / "fixtures" / "matrix-bundle-v2" / "data" / "catalog.json"
         output = io.StringIO()
         with redirect_stdout(output):
             result = cli.main(["catalog-status", "--catalog", str(fixture), "--json"])
