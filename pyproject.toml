@@ -47,4 +47,8 @@ rocm-stack-manager = "rocm_stack_manager.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-rocm_stack_manager = ["data/*.json"]
+rocm_stack_manager = [
+  "data/*.json",
+  "data/profiles/comfyui/*.json",
+  "data/profiles/comfyui/extensions/*.json",
+]

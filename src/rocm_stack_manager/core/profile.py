@@ -1,5 +1,6 @@
 """Load and apply machine-readable application profile constraints."""
 
+from importlib import resources
 import json
 from pathlib import Path
 
@@ -8,6 +9,14 @@ from packaging.version import InvalidVersion, Version
 
 class ProfileError(ValueError):
     """Raised when an application profile cannot be loaded."""
+
+
+def _validate_comfyui_profile(profile, source):
+    if not isinstance(profile, dict) or profile.get("id") != "comfyui" or profile.get("profile_kind") != "application":
+        raise ProfileError(f"unsupported ComfyUI profile: {source}")
+    if not isinstance(profile.get("constraints"), list):
+        raise ProfileError(f"ComfyUI profile has no constraints: {source}")
+    return profile
 
 
 def load_profile(path):
@@ -19,11 +28,40 @@ def load_profile(path):
         raise ProfileError(f"cannot read profile: {profile_path}") from error
     except json.JSONDecodeError as error:
         raise ProfileError(f"invalid profile: {profile_path}") from error
-    if profile.get("id") != "comfyui" or profile.get("profile_kind") != "application":
-        raise ProfileError(f"unsupported ComfyUI profile: {profile_path}")
-    if not isinstance(profile.get("constraints"), list):
-        raise ProfileError(f"ComfyUI profile has no constraints: {profile_path}")
-    return profile
+    return _validate_comfyui_profile(profile, profile_path)
+
+
+def load_bundled_comfyui_profile():
+    """Load Manager's bundled ComfyUI application policy profile."""
+
+    try:
+        resource = resources.files("rocm_stack_manager").joinpath("data", "profiles", "comfyui", "profile.json")
+        profile = json.loads(resource.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ModuleNotFoundError, OSError, json.JSONDecodeError) as error:
+        raise ProfileError(f"cannot read bundled ComfyUI profile: {error}") from error
+    return _validate_comfyui_profile(profile, "bundled:comfyui/profile.json")
+
+
+def load_bundled_comfyui_extension_profiles():
+    """Load Manager's bundled ComfyUI extension policy profiles."""
+
+    profiles = {}
+    try:
+        extension_dir = resources.files("rocm_stack_manager").joinpath("data", "profiles", "comfyui", "extensions")
+        entries = sorted(extension_dir.iterdir(), key=lambda item: item.name)
+    except (FileNotFoundError, ModuleNotFoundError, OSError):
+        return profiles
+    for entry in entries:
+        if not entry.name.endswith(".json"):
+            continue
+        try:
+            document = json.loads(entry.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ProfileError(f"invalid bundled extension profile {entry.name}: {error}") from error
+        profile_id = document.get("id", "")
+        if isinstance(profile_id, str) and profile_id.startswith("comfyui."):
+            profiles[profile_id.removeprefix("comfyui.")] = document
+    return profiles
 
 
 def _constraints(profile):

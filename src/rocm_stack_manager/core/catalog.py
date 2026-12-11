@@ -15,7 +15,13 @@ from urllib.request import Request, urlopen
 from urllib.parse import unquote
 
 from .. import __version__
-from .profile import ProfileError, evaluate_candidate, load_profile
+from .profile import (
+    ProfileError,
+    evaluate_candidate,
+    load_bundled_comfyui_extension_profiles,
+    load_bundled_comfyui_profile,
+    load_profile,
+)
 from .identity import candidate_hash
 from .platforms import SUPPORTED_PLATFORMS
 from packaging.version import InvalidVersion, Version
@@ -543,6 +549,12 @@ def _attach_profile(catalog, catalog_path):
                 extension_profiles[document["id"].removeprefix("comfyui.")] = document
         catalog["_comfyui_extension_profiles"] = extension_profiles
         return
+    try:
+        catalog["_comfyui_profile"] = load_bundled_comfyui_profile()
+        catalog["_comfyui_profile_path"] = "bundled:comfyui/profile.json"
+        catalog["_comfyui_extension_profiles"] = load_bundled_comfyui_extension_profiles()
+    except ProfileError as error:
+        raise CatalogError(str(error)) from error
 
 
 def _candidate_id(platform, channel, gfx, rocm_version, torch_version, torchvision_version, torchaudio_version):
