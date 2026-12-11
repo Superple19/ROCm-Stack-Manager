@@ -6,7 +6,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .verify import _clean_environment
+from .env import clean_environment
 
 
 _INVENTORY_SCRIPT = r'''
@@ -168,7 +168,7 @@ def collect_inventory(target, candidate=None, timeout=30):
         completed = subprocess.run(
             [str(target.python_executable), "-c", _INVENTORY_SCRIPT],
             cwd=str(target.comfyui_dir),
-            env=_clean_environment(target),
+            env=clean_environment(target),
             capture_output=True,
             text=True,
             check=False,

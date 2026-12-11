@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 from packaging.utils import parse_sdist_filename, parse_wheel_filename
 
 from .identity import candidate_hash
-from .verify import _clean_environment
+from .env import clean_environment
 
 
 class StagingError(RuntimeError):
@@ -107,7 +107,7 @@ def stage_candidate(target, candidate, destination=None, *, timeout=1800, runner
         completed = runner(
             command,
             cwd=str(target.comfyui_dir),
-            env=_clean_environment(target),
+            env=clean_environment(target),
             capture_output=True,
             text=True,
             check=False,

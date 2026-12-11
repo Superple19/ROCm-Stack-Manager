@@ -13,7 +13,7 @@ from pathlib import Path
 
 from packaging.utils import canonicalize_name, parse_sdist_filename, parse_wheel_filename
 
-from .verify import _clean_environment
+from .env import clean_environment
 
 
 class BackupError(RuntimeError):
@@ -199,7 +199,7 @@ def stage_backup_wheelhouse(target, backup, *, timeout=1800, runner=subprocess.r
         completed = runner(
             command,
             cwd=str(target.comfyui_dir),
-            env=_clean_environment(target),
+            env=clean_environment(target),
             capture_output=True,
             text=True,
             check=False,
@@ -387,7 +387,7 @@ def create_backup(target, destination=None, timeout=60):
         completed = subprocess.run(
             [str(target.python_executable), "-m", "pip", "freeze", "--all"],
             cwd=str(target.comfyui_dir),
-            env=_clean_environment(target),
+            env=clean_environment(target),
             capture_output=True,
             text=True,
             check=False,
@@ -459,7 +459,7 @@ def create_extension_backup(
         completed = subprocess.run(
             [str(target.python_executable), "-m", "pip", "freeze", "--all"],
             cwd=str(target.comfyui_dir),
-            env=_clean_environment(target),
+            env=clean_environment(target),
             capture_output=True,
             text=True,
             check=False,

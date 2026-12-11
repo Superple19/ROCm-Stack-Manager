@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 import subprocess
 
-from .verify import _clean_environment
+from .env import clean_environment
 
 
 _IMPORT_SCRIPT = r'''
@@ -40,7 +40,7 @@ def _run_import(target, module, *, timeout=120, runner=subprocess.run):
         completed = runner(
             command,
             cwd=str(target.comfyui_dir),
-            env=_clean_environment(target),
+            env=clean_environment(target),
             capture_output=True,
             text=True,
             check=False,
@@ -66,7 +66,7 @@ def _run_tensor_smoke(target, *, timeout=120, runner=subprocess.run):
         completed = runner(
             command,
             cwd=str(target.comfyui_dir),
-            env=_clean_environment(target),
+            env=clean_environment(target),
             capture_output=True,
             text=True,
             check=False,

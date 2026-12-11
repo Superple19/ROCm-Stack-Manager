@@ -13,7 +13,7 @@ from packaging.version import InvalidVersion, Version
 
 from ...core.identity import extension_candidate_id
 from ...core.extension_sources import load_extension_sources
-from ...core.verify import _clean_environment
+from ...core.env import clean_environment
 
 @dataclass(frozen=True)
 class ExtensionProfile:
@@ -759,7 +759,7 @@ def apply_extension_plan(target, plan, backup, timeout=3600):
             completed = subprocess.run(
                 command_record["command"],
                 cwd=str(target.comfyui_dir),
-                env=_clean_environment(target),
+                env=clean_environment(target),
                 capture_output=True,
                 text=True,
                 check=False,

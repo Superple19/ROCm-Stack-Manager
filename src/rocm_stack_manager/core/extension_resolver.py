@@ -5,7 +5,7 @@ import hashlib
 import json
 import subprocess
 
-from .verify import _clean_environment
+from .env import clean_environment
 
 
 @dataclass(frozen=True)
@@ -129,7 +129,7 @@ def run_extension_resolver(
             completed = runner(
                 list(command),
                 cwd=str(target.comfyui_dir),
-                env=_clean_environment(target),
+                env=clean_environment(target),
                 capture_output=True,
                 text=True,
                 check=False,

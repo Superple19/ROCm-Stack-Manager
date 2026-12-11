@@ -1,11 +1,11 @@
 """Probe ROCm runtime and GPU state from the selected target environment."""
 
 import json
-import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from .env import clean_environment
 from .platforms import host_platform as _host_platform
 
 
@@ -121,21 +121,7 @@ class RuntimeObservation:
         }
 
 
-def _clean_environment(target):
-    environment = os.environ.copy()
-    for name in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "ROCM_PATH", "ROCM_HOME", "HIP_PATH"):
-        environment.pop(name, None)
-    local_paths = [
-        target.root,
-        target.python_executable.parent if target.python_executable else None,
-        target.root / "bin",
-        target.root / "Library" / "bin",
-        target.root / "Scripts",
-    ]
-    local_path_text = os.pathsep.join(str(path) for path in local_paths if path)
-    if local_path_text:
-        environment["PATH"] = local_path_text + os.pathsep + environment.get("PATH", "")
-    return environment
+_clean_environment = clean_environment
 
 
 def target_python_tag(target, timeout=10):

@@ -3,8 +3,6 @@
 from dataclasses import dataclass
 from pathlib import Path
 import subprocess
-import re
-from urllib.parse import unquote, urlparse
 
 from .backup import (
     BackupError,
@@ -14,72 +12,32 @@ from .backup import (
     create_backup,
     stage_backup_wheelhouse,
 )
+from .env import clean_environment
 from .inventory import collect_inventory
-from .planning import InstallPlan, PlanningError, build_plan_binding, validate_plan_binding
+from .planning import (
+    InstallPlan,
+    InstallationError,
+    build_install_plan,
+    candidate_managed_packages,
+    is_managed_package,
+    normalize_package_name,
+    validate_plan_binding,
+)
 from .platforms import UnsupportedPlatformError, require_supported_host_platform
+from .resolver import resolver_matches_target, run_resolver
 from .staging import StagingError, stage_candidate, validate_staged_candidate
-from .verify import _clean_environment
-
-
-class InstallationError(PlanningError):
-    """Raised when a candidate cannot produce a safe install plan."""
-
-
-_MANAGED_EXACT_NAMES = {
-    "rocm",
-    "rocm-sdk-core",
-    "rocm-sdk-devel",
-    "rocm-sdk-libraries",
-    "rocm-sdk-libraries-custom",
-    "torch",
-    "torchvision",
-    "torchaudio",
-}
-
-
-def _normalize_package_name(name):
-    return str(name).casefold().replace("_", "-")
-
-
-def _is_managed_package(name):
-    normalized = _normalize_package_name(name)
-    return (
-        normalized in _MANAGED_EXACT_NAMES
-        or normalized.startswith("rocm-sdk-device-")
-        or normalized.startswith("amd-torch-device-")
-        or normalized.startswith("amd-torchvision-device-")
-    )
-
-
-def _package_name_from_requirement(requirement):
-    value = unquote(str(requirement)).split("#", 1)[0]
-    if "://" in value:
-        value = urlparse(value).path.rsplit("/", 1)[-1]
-    value = re.sub(r"\.(?:whl|tar\.gz|zip)$", "", value, flags=re.IGNORECASE)
-    base = value.split("==", 1)[0].split("[", 1)[0]
-    match = re.match(r"^(.+?)-\d", base)
-    return _normalize_package_name(match.group(1) if match else base)
-
-
-def _candidate_managed_packages(candidate):
-    requirements = tuple(candidate.get("wheel_urls") or ()) + tuple(candidate.get("package_specs") or ())
-    return {
-        _package_name_from_requirement(requirement)
-        for requirement in requirements
-        if _is_managed_package(_package_name_from_requirement(requirement))
-    }
 
 
 def _stale_managed_packages(target, candidate):
     inventory = collect_inventory(target, candidate)
     if inventory.status != "detected":
         return ()
-    desired = _candidate_managed_packages(candidate)
+    desired = candidate_managed_packages(candidate)
     stale = {
         package["name"]
         for package in inventory.packages
-        if _is_managed_package(package.get("name", ""))
-        and _normalize_package_name(package["name"]) not in desired
+        if is_managed_package(package.get("name", ""))
+        and normalize_package_name(package["name"]) not in desired
     }
     return tuple(sorted(stale, key=str.casefold))
 
@@ -109,79 +67,6 @@ class InstallResult:
             }
         )
         return values
-
-
-def build_install_plan(
-    target,
-    candidate,
-    *,
-    allow_unverified=False,
-    catalog_hash=None,
-    adapter_id=None,
-    target_platform=None,
-    target_gfx=None,
-):
-    """Build a pip command without modifying the target environment."""
-
-    if not candidate.get("artifact_available"):
-        raise InstallationError(f"candidate is not artifact-available: {candidate.get('id', 'unknown')}")
-    if candidate.get("candidate_kind") == "artifact_only":
-        raise InstallationError(
-            f"candidate has artifact evidence only and no install source: {candidate.get('id', 'unknown')}"
-        )
-    if candidate.get("python_compatibility") == "incompatible":
-        raise InstallationError(f"candidate is incompatible with target Python: {candidate.get('id', 'unknown')}")
-
-    warnings = []
-    resolver_status = candidate.get("resolver_status")
-    if resolver_status == "resolver_failed":
-        warnings.append(
-            "recorded resolver evidence is failed; apply requires a fresh target-bound resolver preflight"
-        )
-    elif resolver_status in {"not_collected", "unknown"}:
-        warnings.append("resolver evidence is not available")
-    if candidate.get("python_compatibility") == "unknown":
-        warnings.append("Python ABI compatibility is unknown")
-    if resolver_status == "resolver_failed" and not allow_unverified:
-        warnings.append(
-            "apply will continue only if the fresh resolver preflight succeeds"
-        )
-    if "torchaudio" not in _candidate_managed_packages(candidate):
-        warnings.append("torchaudio is not included; audio workflows may be unavailable")
-    warnings.extend(f"ComfyUI profile: {warning}" for warning in candidate.get("profile_warnings", ()))
-    warnings.append("apply removes stale managed ROCm/Torch packages before install")
-
-    python = target.python_executable
-    if python is None:
-        raise InstallationError("target Python executable was not found")
-
-    wheel_urls = tuple(candidate.get("wheel_urls") or ())
-    package_specs = tuple(candidate.get("package_specs") or ())
-    if wheel_urls:
-        requirements = wheel_urls
-    elif package_specs:
-        requirements = package_specs
-    else:
-        raise InstallationError("candidate has no package URLs or exact package specifications")
-
-    command = [str(python), "-m", "pip", "install", "--no-input"]
-    if candidate.get("index_url") and not wheel_urls:
-        command.extend(("--extra-index-url", candidate["index_url"]))
-    command.extend(requirements)
-    return InstallPlan(
-        target_root=target.root,
-        candidate=candidate,
-        command=tuple(command),
-        warnings=tuple(warnings),
-        binding=build_plan_binding(
-            target,
-            candidate,
-            catalog_hash=catalog_hash,
-            adapter_id=adapter_id,
-            target_platform=target_platform,
-            target_gfx=target_gfx,
-        ),
-    )
 
 
 def dry_run_install(target, candidate, *, allow_unverified=False, **binding):
@@ -234,8 +119,6 @@ def apply_install(
     else:
         validate_plan_binding(plan, target, candidate, **binding)
     if not allow_unverified:
-        from .resolver import resolver_matches_target, run_resolver
-
         if resolver_result is None:
             resolver_result = run_resolver(
                 target,
@@ -303,7 +186,7 @@ def apply_install(
             cleanup = subprocess.run(
                 cleanup_command,
                 cwd=str(target.comfyui_dir),
-                env=_clean_environment(target),
+                env=clean_environment(target),
                 capture_output=True,
                 text=True,
                 check=False,
@@ -335,7 +218,7 @@ def apply_install(
         completed = subprocess.run(
             list(staged_command),
             cwd=str(target.comfyui_dir),
-            env=_clean_environment(target),
+            env=clean_environment(target),
             capture_output=True,
             text=True,
             check=False,
@@ -484,7 +367,7 @@ def apply_restore(target, backup, timeout=3600):
         completed = subprocess.run(
             list(plan.command),
             cwd=str(target.comfyui_dir),
-            env=_clean_environment(target),
+            env=clean_environment(target),
             capture_output=True,
             text=True,
             check=False,
@@ -520,7 +403,7 @@ def apply_extension_restore(target, backup: ExtensionBackupSnapshot, timeout=360
         completed = subprocess.run(
             list(plan.command),
             cwd=str(target.comfyui_dir),
-            env=_clean_environment(target),
+            env=clean_environment(target),
             capture_output=True,
             text=True,
             check=False,

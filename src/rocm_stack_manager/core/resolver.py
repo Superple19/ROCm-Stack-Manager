@@ -4,8 +4,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import subprocess
 
-from .install import build_install_plan
-from .verify import _clean_environment
+from .env import clean_environment
+from .planning import build_install_plan, build_plan_binding
 
 
 @dataclass(frozen=True)
@@ -69,8 +69,6 @@ def run_resolver(
     """Resolve one selected candidate without installing it."""
 
     observed_at = _utc_now()
-    from .planning import build_plan_binding
-
     binding = build_plan_binding(
         target,
         candidate,
@@ -94,7 +92,7 @@ def run_resolver(
         completed = runner(
             list(command),
             cwd=str(target.comfyui_dir),
-            env=_clean_environment(target),
+            env=clean_environment(target),
             capture_output=True,
             text=True,
             check=False,
@@ -128,8 +126,6 @@ def resolver_matches_target(result, target, candidate, *, catalog_hash=None, ada
 
     if result is None or result.status != "resolver_verified":
         return False
-    from .planning import build_plan_binding
-
     expected = build_plan_binding(
         target,
         candidate,
