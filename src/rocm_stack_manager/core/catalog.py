@@ -109,7 +109,7 @@ def _validate_matrix_document(document):
     if not isinstance(document.get("targets"), list):
         raise CatalogError("compatibility matrix has no targets")
     for target in document["targets"]:
-        if not isinstance(target, dict) or not re.fullmatch(r"gfx[0-9a-z]+", str(target.get("gfx", ""))):
+        if not isinstance(target, dict) or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", str(target.get("gfx", ""))):
             raise CatalogError("compatibility matrix contains an invalid GFX target")
         platforms = target.get("platforms")
         if not isinstance(platforms, dict):
