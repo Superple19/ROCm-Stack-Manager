@@ -1,6 +1,6 @@
 """Create and optionally apply safe, target-scoped install plans."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
 import os
@@ -344,6 +344,8 @@ def apply_install(
     owned_artifacts_for_backup = {**pre_owned_doc.get("packages", {}), **pre_owned_doc.get("staged_artifacts", {})}
     if backup is None:
         backup = create_backup(target, backup_dir, owned_snapshot=pre_owned_doc)
+    elif backup.owned_packages_snapshot is None:
+        backup = replace(backup, owned_packages_snapshot=pre_owned_doc)
     if not backup.path.is_file():
         raise InstallationError(f"package backup is missing: {backup.path}")
     archived = None
@@ -373,10 +375,10 @@ def apply_install(
         "--no-input",
         *staged.install_command,
     )
+
     def _run_verified_rollback(base_output: str, returncode: int) -> InstallResult:
         rollback = apply_restore(target, backup, timeout=timeout)
         if rollback.returncode == 0:
-            write_ownership_document(target, pre_owned_doc, candidate_id=f"rollback:{backup.path.name}")
             rollback_note = f"\nAutomatic rollback status: returncode=0\n{rollback.output}"
         else:
             rollback_note = (

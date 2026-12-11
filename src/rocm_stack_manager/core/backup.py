@@ -395,6 +395,8 @@ def attach_wheelhouse(backup, staged):
         requirements_text = staged.requirements_path.read_text(encoding="utf-8")
         document = json.loads(backup.path.read_text(encoding="utf-8"))
         document["schema_version"] = CORE_BACKUP_SCHEMA_VERSION
+        if backup.owned_packages_snapshot is not None:
+            document["owned_packages_snapshot"] = backup.owned_packages_snapshot
         document["wheelhouse_role"] = "pre_change_environment"
         document["restore_mode"] = "offline_hash_verified"
         document["wheelhouse_path"] = wheelhouse.name

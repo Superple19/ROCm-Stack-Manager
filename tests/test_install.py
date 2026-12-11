@@ -375,7 +375,7 @@ class InstallPlanTests(unittest.TestCase):
             with patch("rocm_stack_manager.core.install.collect_inventory", return_value=inventory):
                 with patch("rocm_stack_manager.core.install.stage_candidate", return_value=self._staged(root)):
                     with patch("rocm_stack_manager.core.install.stage_backup_wheelhouse", return_value=self._archive_stub(root)):
-                        with patch("rocm_stack_manager.core.install.attach_wheelhouse", return_value=backup):
+                        with patch("rocm_stack_manager.core.install.attach_wheelhouse", side_effect=lambda snapshot, _: snapshot):
                             with patch("rocm_stack_manager.core.install.subprocess.run", return_value=completed) as run:
                                 result = apply_install(target, candidate, backup)
             owned_after = read_owned_packages(target)
@@ -422,7 +422,7 @@ class InstallPlanTests(unittest.TestCase):
                 with patch("rocm_stack_manager.core.install.collect_inventory", return_value=type("Inv", (), {"status": "detected", "packages": ()})()):
                     with patch("rocm_stack_manager.core.install.stage_candidate", return_value=self._staged(root)):
                         with patch("rocm_stack_manager.core.install.stage_backup_wheelhouse", return_value=self._archive_stub(root)):
-                            with patch("rocm_stack_manager.core.install.attach_wheelhouse", return_value=backup):
+                            with patch("rocm_stack_manager.core.install.attach_wheelhouse", side_effect=lambda snapshot, _: snapshot):
                                 with patch("rocm_stack_manager.core.install.subprocess.run", side_effect=[resolver_ok, install_fail, restore_ok]) as run:
                                     result = apply_install(target, candidate, backup)
             owned_after = read_owned_packages(target)
@@ -434,7 +434,7 @@ class InstallPlanTests(unittest.TestCase):
         self.assertEqual(owned_after, {"rocm", "torch", "rocm-bootstrap"})
 
     def test_apply_failure_after_stale_uninstall_triggers_automatic_rollback(self):
-        from rocm_stack_manager.core.install import read_owned_packages, write_ownership_document
+        from rocm_stack_manager.core.install import revalidate_owned_document, write_ownership_document
 
         candidate = {
             "id": "therock:windows:stable:torch:2.15.0+rocm10.2.0:gfx1100",
@@ -455,6 +455,9 @@ class InstallPlanTests(unittest.TestCase):
         installed_records = {
             "rocm-bootstrap": {"version": "0.3.0", "record_sha256": "a" * 64, "direct_url": None},
         }
+        restored_records = {
+            "rocm-bootstrap": {**installed_records["rocm-bootstrap"], "record_sha256": "b" * 64}
+        }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             target = self._target(root)
@@ -463,24 +466,25 @@ class InstallPlanTests(unittest.TestCase):
                 target,
                 {"packages": {"rocm-bootstrap": {"version": "0.3.0", "record_sha256": "a" * 64}}, "staged_artifacts": {}},
             )
-            with patch("rocm_stack_manager.core.install.probe_installed_package_records", return_value=installed_records):
+            with patch("rocm_stack_manager.core.install.probe_installed_package_records", side_effect=[installed_records, restored_records]):
                 with patch("rocm_stack_manager.core.install.collect_inventory", return_value=inventory):
                     with patch("rocm_stack_manager.core.install.stage_candidate", return_value=self._staged(root)):
                         with patch("rocm_stack_manager.core.install.stage_backup_wheelhouse", return_value=self._archive_stub(root)):
-                            with patch("rocm_stack_manager.core.install.attach_wheelhouse", return_value=backup):
+                            with patch("rocm_stack_manager.core.install.attach_wheelhouse", side_effect=lambda snapshot, _: snapshot):
                                 with patch(
                                     "rocm_stack_manager.core.install.subprocess.run",
                                     side_effect=[resolver_ok, uninstall_ok, install_fail, restore_ok],
                                 ) as run:
                                     result = apply_install(target, candidate, backup)
-            owned_after = read_owned_packages(target)
+            owned_after = revalidate_owned_document(target, installed_records=restored_records)["packages"]
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(len(run.call_args_list), 4)
         self.assertEqual(run.call_args_list[1].args[0][3], "uninstall")
         self.assertIn("--force-reinstall", run.call_args_list[3].args[0])
         self.assertIn("Automatic rollback status: returncode=0", result.output)
-        self.assertEqual(owned_after, {"rocm-bootstrap"})
+        self.assertEqual(set(owned_after), {"rocm-bootstrap"})
+        self.assertEqual(owned_after["rocm-bootstrap"]["record_sha256"], "b" * 64)
 
     def test_stale_cleanup_failure_triggers_rollback_and_failed_rollback_does_not_overwrite_ownership(self):
         from rocm_stack_manager.core.install import ownership_manifest_path, write_ownership_document
@@ -517,7 +521,7 @@ class InstallPlanTests(unittest.TestCase):
                 with patch("rocm_stack_manager.core.install.collect_inventory", return_value=inventory):
                     with patch("rocm_stack_manager.core.install.stage_candidate", return_value=self._staged(root)):
                         with patch("rocm_stack_manager.core.install.stage_backup_wheelhouse", return_value=self._archive_stub(root)):
-                            with patch("rocm_stack_manager.core.install.attach_wheelhouse", return_value=backup):
+                            with patch("rocm_stack_manager.core.install.attach_wheelhouse", side_effect=lambda snapshot, _: snapshot):
                                 with patch(
                                     "rocm_stack_manager.core.install.subprocess.run",
                                     side_effect=[resolver_ok, uninstall_fail, restore_fail],
