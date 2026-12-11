@@ -34,8 +34,13 @@ class CatalogError(ValueError):
 MATRIX_CATALOG_URL_ENV = "ROCM_MATRIX_CATALOG_URL"
 _SHA256_LENGTH = 64
 BUNDLE_CONTRACT_VERSION = 1
+SUPPORTED_BUNDLE_CONTRACT_VERSIONS = frozenset({1, 2})
 BUNDLE_MANIFEST_PATH = "manifest.json"
 BUNDLE_MANIFEST_SCHEMA_PATH = "schemas/catalog-bundle.schema.json"
+BUNDLE_MANIFEST_SCHEMA_PATHS = {
+    1: "schemas/catalog-bundle.schema.json",
+    2: "schemas/catalog-bundle-v2.schema.json",
+}
 BUNDLE_CACHE_POINTER = "bundle-current.json"
 REQUIRED_BUNDLE_ARTIFACT_IDS = {
     "catalog",
@@ -43,6 +48,17 @@ REQUIRED_BUNDLE_ARTIFACT_IDS = {
     "package_history",
     "extension_catalog",
     "comfyui_profile",
+}
+REQUIRED_BUNDLE_ARTIFACT_IDS_BY_CONTRACT = {
+    1: REQUIRED_BUNDLE_ARTIFACT_IDS,
+    2: {
+        "catalog",
+        "package_observations",
+        "compatibility_matrix",
+        "documentation",
+        "version_history",
+        "extension_catalog",
+    },
 }
 
 
@@ -64,8 +80,16 @@ def _is_sha256(value):
     )
 
 
+def _catalog_root(catalog_path):
+    if catalog_path.parent.name == "v2" and catalog_path.parent.parent.name == "data":
+        return catalog_path.parent.parent.parent
+    if catalog_path.parent.name == "data":
+        return catalog_path.parent.parent
+    return catalog_path.parent
+
+
 def _validate_catalog_index(document):
-    if not isinstance(document, dict) or document.get("schema_version") != 1:
+    if not isinstance(document, dict) or document.get("schema_version") not in {1, 2}:
         raise CatalogError("Matrix catalog has an unsupported schema version")
     artifacts = document.get("artifacts")
     if not isinstance(artifacts, list):
@@ -87,7 +111,7 @@ def _validate_catalog_index(document):
 
 
 def _validate_matrix_document(document):
-    if not isinstance(document, dict) or document.get("schema_version") != 1:
+    if not isinstance(document, dict) or document.get("schema_version") not in {1, 2}:
         raise CatalogError("compatibility matrix has an unsupported schema version")
     if not isinstance(document.get("targets"), list):
         raise CatalogError("compatibility matrix has no targets")
@@ -149,7 +173,7 @@ def _validate_cached_bundle(catalog_path):
         _validate_matrix_document(document)
         return
     _validate_catalog_index(document)
-    root = catalog_path.parent.parent if catalog_path.parent.name == "data" else catalog_path.parent
+    root = _catalog_root(catalog_path)
     for artifact in document["artifacts"]:
         artifact_path = (root / _safe_relative_path(artifact["path"])).resolve()
         try:
@@ -189,8 +213,9 @@ def _validate_bundle_manifest(root, manifest, schema=None):
     }
     if not required.issubset(manifest):
         raise CatalogError("Matrix bundle manifest is missing required fields")
-    if manifest["contract_version"] != BUNDLE_CONTRACT_VERSION:
-        raise CatalogError(f"unsupported Matrix bundle contract: {manifest['contract_version']!r}")
+    contract_version = manifest["contract_version"]
+    if contract_version not in SUPPORTED_BUNDLE_CONTRACT_VERSIONS:
+        raise CatalogError(f"unsupported Matrix bundle contract: {contract_version!r}")
     if not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", str(manifest["bundle_version"])):
         raise CatalogError("Matrix bundle version is invalid")
     if not re.fullmatch(r"[0-9a-f]{40}", str(manifest["matrix_commit"])):
@@ -228,14 +253,16 @@ def _validate_bundle_manifest(root, manifest, schema=None):
             raise CatalogError("Matrix bundle contains duplicate artifact IDs or paths")
         ids.add(artifact_id)
         paths.add(relative_key)
-    if not REQUIRED_BUNDLE_ARTIFACT_IDS.issubset(ids):
+    required_ids = REQUIRED_BUNDLE_ARTIFACT_IDS_BY_CONTRACT[contract_version]
+    if not required_ids.issubset(ids):
         raise CatalogError("Matrix bundle is missing a required artifact")
+    schema_path = BUNDLE_MANIFEST_SCHEMA_PATHS[contract_version]
     if schema is None:
-        schema = _read_json(root / BUNDLE_MANIFEST_SCHEMA_PATH)
+        schema = _read_json(root / schema_path)
     if not isinstance(schema, dict):
         raise CatalogError("Matrix bundle manifest schema must be a JSON object")
-    if schema.get("properties", {}).get("contract_version", {}).get("const") != BUNDLE_CONTRACT_VERSION:
-        raise CatalogError("Matrix bundle manifest schema does not describe contract v1")
+    if schema.get("properties", {}).get("contract_version", {}).get("const") != contract_version:
+        raise CatalogError(f"Matrix bundle manifest schema does not describe contract v{contract_version}")
     return artifacts
 
 
@@ -243,7 +270,8 @@ def _verify_bundle_directory(root):
     root = Path(root).expanduser().resolve()
     manifest = _read_json(root / BUNDLE_MANIFEST_PATH)
     artifacts = _validate_bundle_manifest(root, manifest)
-    expected = {BUNDLE_MANIFEST_PATH, BUNDLE_MANIFEST_SCHEMA_PATH}
+    schema_path = BUNDLE_MANIFEST_SCHEMA_PATHS[manifest["contract_version"]]
+    expected = {BUNDLE_MANIFEST_PATH, schema_path}
     expected.update(artifact["path"] for artifact in artifacts)
     actual = {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
     if actual != expected:
@@ -252,7 +280,10 @@ def _verify_bundle_directory(root):
         path = root / _safe_relative_path(artifact["path"])
         if hashlib.sha256(_canonical_artifact_bytes(path)).hexdigest() != artifact["sha256"]:
             raise CatalogError(f"Matrix bundle artifact hash mismatch: {artifact['id']}")
-    catalog_path = root / "data" / "catalog.json"
+    catalog_entry = next((item for item in artifacts if item["id"] == "catalog"), None)
+    if catalog_entry is None:
+        raise CatalogError("Matrix bundle has no catalog artifact")
+    catalog_path = root / _safe_relative_path(catalog_entry["path"])
     _validate_cached_bundle(catalog_path)
     return catalog_path
 
@@ -266,9 +297,13 @@ def _verify_bundle_archive(path, cache_dir=None):
                 raise CatalogError("Matrix bundle contains duplicate ZIP entries")
             safe_names = {_safe_relative_path(name).as_posix() for name in names}
             manifest = json.loads(archive.read(BUNDLE_MANIFEST_PATH).decode("utf-8"))
-            schema = json.loads(archive.read(BUNDLE_MANIFEST_SCHEMA_PATH).decode("utf-8"))
+            contract_version = manifest.get("contract_version") if isinstance(manifest, dict) else None
+            if contract_version not in BUNDLE_MANIFEST_SCHEMA_PATHS:
+                raise CatalogError(f"unsupported Matrix bundle contract: {contract_version!r}")
+            schema_path = BUNDLE_MANIFEST_SCHEMA_PATHS[contract_version]
+            schema = json.loads(archive.read(schema_path).decode("utf-8"))
             artifacts = _validate_bundle_manifest(None, manifest, schema=schema)
-            expected = {BUNDLE_MANIFEST_PATH, BUNDLE_MANIFEST_SCHEMA_PATH}
+            expected = {BUNDLE_MANIFEST_PATH, schema_path}
             expected.update(artifact["path"] for artifact in artifacts)
             if safe_names != expected:
                 raise CatalogError("Matrix bundle ZIP files do not match its manifest")
@@ -380,7 +415,7 @@ def _download_bundle(url, cache_root):
             handle.flush()
             os.fsync(handle.fileno())
         catalog_path = _ensure_local_bundle(temporary, cache_dir=cache_root)
-        bundle_root = catalog_path.parent.parent
+        bundle_root = _catalog_root(catalog_path)
         manifest = _read_json(bundle_root / BUNDLE_MANIFEST_PATH)
         bundle_hash = hashlib.sha256(content).hexdigest()
         relative_root = bundle_root.relative_to(cache_root).as_posix()
@@ -481,17 +516,17 @@ def load_catalog(path):
         raise CatalogError("catalog does not reference a compatibility matrix")
 
     relative_path = Path(matrix_artifact["path"])
-    path_candidates = [catalog_path.parent / relative_path]
-    if catalog_path.parent.name == "data":
-        path_candidates.append(catalog_path.parent.parent / relative_path)
+    root = _catalog_root(catalog_path)
+    path_candidates = [root / relative_path, catalog_path.parent / relative_path]
     matrix_path = next((candidate.resolve() for candidate in path_candidates if candidate.is_file()), None)
     if matrix_path is None:
-        raise CatalogError(f"compatibility matrix is missing: {path_candidates[-1].resolve()}")
+        raise CatalogError(f"compatibility matrix is missing: {path_candidates[0].resolve()}")
     matrix = _read_json(matrix_path)
     if not isinstance(matrix.get("targets"), list):
         raise CatalogError(f"compatibility matrix has no targets: {matrix_path}")
     matrix["_package_snapshots"] = {}
     matrix["_historical_candidates"] = []
+    matrix["_package_observations"] = None
     matrix["_collection_statuses"] = None
     matrix["_catalog_generated_at"] = document.get("generated_at")
     matrix["_extension_catalog"] = {
@@ -505,25 +540,25 @@ def load_catalog(path):
         artifact_id = artifact.get("id", "")
         if not artifact.get("path"):
             continue
-        artifact_path_candidates = [catalog_path.parent / Path(artifact["path"])]
-        if catalog_path.parent.name == "data":
-            artifact_path_candidates.append(catalog_path.parent.parent / Path(artifact["path"]))
+        artifact_path_candidates = [root / Path(artifact["path"]), catalog_path.parent / Path(artifact["path"])]
         artifact_path = next(
             (candidate.resolve() for candidate in artifact_path_candidates if candidate.is_file()),
             None,
         )
         if artifact_path:
-            document = _read_json(artifact_path)
+            loaded_artifact = _read_json(artifact_path)
             if artifact_id.startswith("package_snapshots:"):
-                matrix["_package_snapshots"][artifact_id] = document
+                matrix["_package_snapshots"][artifact_id] = loaded_artifact
+            elif artifact_id == "package_observations":
+                matrix["_package_observations"] = loaded_artifact
             elif artifact_id == "package_history":
-                matrix["_historical_candidates"] = document.get("candidates", [])
+                matrix["_historical_candidates"] = loaded_artifact.get("candidates", [])
             elif artifact_id == "extension_catalog":
-                matrix["_extension_catalog"] = document
+                matrix["_extension_catalog"] = loaded_artifact
             elif artifact_id.startswith("collection_status:"):
                 if matrix["_collection_statuses"] is None:
                     matrix["_collection_statuses"] = {}
-                matrix["_collection_statuses"][artifact_id] = document
+                matrix["_collection_statuses"][artifact_id] = loaded_artifact
     return matrix
 
 
@@ -794,6 +829,145 @@ def _candidate_package_key(candidate):
     )
 
 
+def _v2_observation_candidates(
+    catalog,
+    observations,
+    *,
+    platform,
+    gfx,
+    channel,
+    rocm_version,
+    python_tag,
+    include_unavailable,
+    include_incompatible,
+    include_fn,
+):
+    sources = observations.get("sources") or {}
+    packages = observations.get("packages") or ()
+    # Exact (source_id, gfx, version) availability map for amd-torch-device-<gfx> — NO OR fallback.
+    available_device_versions = set()
+    for rec in packages:
+        pkg_name = rec.get("package_name", "")
+        if not pkg_name.startswith("amd-torch-device-"):
+            continue
+        if rec.get("record_kind") != "active" or rec.get("availability") != "available":
+            continue
+        rec_gfx = pkg_name.removeprefix("amd-torch-device-")
+        available_device_versions.add((rec.get("source_id"), rec_gfx, rec.get("version")))
+
+    results = []
+    for rec in packages:
+        if rec.get("distribution_family") != "therock" or rec.get("package_name") != "torch":
+            continue
+        if rec.get("platform") != platform:
+            continue
+        if channel and rec.get("channel") != channel:
+            continue
+        if rocm_version and rec.get("rocm_version") != rocm_version:
+            continue
+        if not gfx:
+            continue
+
+        record_kind = rec.get("record_kind", "active")
+        availability = rec.get("availability", "unknown")
+        torch_version = rec.get("version")
+        source_id = rec.get("source_id")
+        device_observed = (source_id, gfx, torch_version) in available_device_versions
+        if record_kind == "historical":
+            if gfx not in set(rec.get("observed_gfx_targets") or ()):
+                continue
+        elif not device_observed:
+            continue
+
+        available_artifacts = [
+            art for art in (rec.get("artifacts") or ()) if art.get("availability") == "available"
+        ]
+        available_py_tags = {art.get("python_tag") for art in available_artifacts if art.get("python_tag")}
+        if not python_tag:
+            python_compatibility = "unknown"
+        elif available_py_tags:
+            python_compatibility = (
+                "compatible" if (python_tag in available_py_tags or "py3" in available_py_tags) else "incompatible"
+            )
+        else:
+            hist_tags = set(rec.get("observed_python_tags") or ())
+            if not hist_tags:
+                python_compatibility = "unknown"
+            else:
+                python_compatibility = "compatible" if python_tag in hist_tags else "incompatible"
+
+        source = sources.get(source_id) or (catalog.get("sources") or {}).get(source_id) or {}
+        index_url = source.get("url")
+        artifact_available = availability == "available" and bool(available_artifacts) and device_observed
+        package_specs = (
+            [
+                f"torch[device-{gfx}]=={torch_version}",
+                f"torchvision[device-{gfx}]",
+                "torchaudio",
+            ]
+            if torch_version and gfx and index_url and record_kind == "active"
+            else []
+        )
+        installable = bool(
+            artifact_available
+            and record_kind == "active"
+            and package_specs
+            and index_url
+            and platform in SUPPORTED_PLATFORMS
+            and python_tag
+            and python_compatibility == "compatible"
+        )
+        candidate = {
+            "id": f"{rec['id']}:{gfx}",
+            "distribution_family": "therock",
+            "platform": platform,
+            "channel": rec.get("channel"),
+            "gfx": gfx,
+            "rocm_version": rec.get("rocm_version"),
+            "torch_version": torch_version,
+            "torchvision_version": None,
+            "torchaudio_version": None,
+            "source_id": source_id,
+            "index_url": index_url,
+            "package_specs": package_specs,
+            "wheel_urls": [],
+            "artifact_available": artifact_available,
+            "availability": availability,
+            "is_latest": bool(rec.get("is_latest")),
+            "record_kind": record_kind,
+            "status": "artifact_available" if artifact_available else "artifact_unavailable",
+            "lifecycle": "current" if rec.get("is_latest") else "historical",
+            "python_tag": python_tag,
+            "python_compatibility": python_compatibility,
+            "resolver_status": "not_collected",
+            "candidate_kind": (
+                "installable"
+                if installable
+                else "artifact_only"
+                if artifact_available
+                else "unavailable"
+            ),
+        }
+        profile_status, profile_warnings, profile_id = evaluate_candidate(
+            candidate, catalog.get("_comfyui_profile")
+        )
+        candidate.update(
+            {
+                "profile_id": profile_id,
+                "profile_status": profile_status,
+                "profile_warnings": list(profile_warnings),
+            }
+        )
+        candidate["candidate_hash"] = candidate_hash(candidate)
+        if (
+            (include_unavailable or candidate["artifact_available"])
+            and (include_incompatible or candidate["python_compatibility"] != "incompatible")
+            and include_fn(candidate)
+        ):
+            results.append(candidate)
+    return results
+
+
 def iter_candidates(
     catalog,
     *,
@@ -839,53 +1013,68 @@ def iter_candidates(
             return False
         return True
 
-    history_keys = set()
-    history_candidates = []
-    for historical in catalog.get("_historical_candidates", []):
-        if historical.get("platform") != platform:
-            continue
-        if channel and historical.get("channel") != channel:
-            continue
-        if rocm_version and historical.get("rocm_version") != rocm_version:
-            continue
-        if not gfx:
-            continue
-        candidate = _historical_candidate(historical, gfx, python_tag, catalog)
-        if not candidate:
-            continue
-        history_keys.add(_candidate_package_key(candidate))
-        if (
-            (include_unavailable or candidate["artifact_available"])
-            and (include_incompatible or candidate["python_compatibility"] != "incompatible")
-            and include(candidate)
-        ):
-            history_candidates.append(candidate)
-
-    candidates.extend(history_candidates)
-    for target in catalog.get("targets", []):
-        target_gfx = target.get("gfx")
-        if gfx and target_gfx != gfx:
-            continue
-        platform_record = (target.get("platforms") or {}).get(platform)
-        channels = (platform_record or {}).get("package_channels")
-        if channels is None:
-            channels = target.get("package_channels", {}) if platform == "windows" else {}
-        for channel_name, details in channels.items():
-            if channel and channel_name != channel:
+    v2_observations = catalog.get("_package_observations")
+    if isinstance(v2_observations, dict) and isinstance(v2_observations.get("packages"), list):
+        candidates = _v2_observation_candidates(
+            catalog,
+            v2_observations,
+            platform=platform,
+            gfx=gfx,
+            channel=channel,
+            rocm_version=rocm_version,
+            python_tag=python_tag,
+            include_unavailable=include_unavailable,
+            include_incompatible=include_incompatible,
+            include_fn=include,
+        )
+    else:
+        history_keys = set()
+        history_candidates = []
+        for historical in catalog.get("_historical_candidates", []):
+            if historical.get("platform") != platform:
                 continue
-            if rocm_version and (details or {}).get("rocm_device_version") != rocm_version:
+            if channel and historical.get("channel") != channel:
                 continue
-            candidate = _candidate_from_channel(
-                target, platform, channel_name, details or {}, catalog, python_tag
-            )
-            if _candidate_package_key(candidate) in history_keys:
+            if rocm_version and historical.get("rocm_version") != rocm_version:
                 continue
+            if not gfx:
+                continue
+            candidate = _historical_candidate(historical, gfx, python_tag, catalog)
+            if not candidate:
+                continue
+            history_keys.add(_candidate_package_key(candidate))
             if (
                 (include_unavailable or candidate["artifact_available"])
                 and (include_incompatible or candidate["python_compatibility"] != "incompatible")
                 and include(candidate)
             ):
-                candidates.append(candidate)
+                history_candidates.append(candidate)
+
+        candidates.extend(history_candidates)
+        for target in catalog.get("targets", []):
+            target_gfx = target.get("gfx")
+            if gfx and target_gfx != gfx:
+                continue
+            platform_record = (target.get("platforms") or {}).get(platform)
+            channels = (platform_record or {}).get("package_channels")
+            if channels is None:
+                channels = target.get("package_channels", {}) if platform == "windows" else {}
+            for channel_name, details in channels.items():
+                if channel and channel_name != channel:
+                    continue
+                if rocm_version and (details or {}).get("rocm_device_version") != rocm_version:
+                    continue
+                candidate = _candidate_from_channel(
+                    target, platform, channel_name, details or {}, catalog, python_tag
+                )
+                if _candidate_package_key(candidate) in history_keys:
+                    continue
+                if (
+                    (include_unavailable or candidate["artifact_available"])
+                    and (include_incompatible or candidate["python_compatibility"] != "incompatible")
+                    and include(candidate)
+                ):
+                    candidates.append(candidate)
     def version_key(value):
         text = str(value or "").strip()
         if not text:

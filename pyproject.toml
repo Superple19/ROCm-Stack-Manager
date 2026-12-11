@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rocm-stack-manager"
-version = "0.1.0"
+version = "0.2.0"
 description = "Manage ROCm application environments without assuming a fixed installation path."
 requires-python = ">=3.10"
 dependencies = ["packaging>=24"]
