@@ -140,12 +140,14 @@ def apply_install(
             status = getattr(resolver_result, "status", "not_collected")
             raise InstallationError(f"fresh target-bound resolver preflight required; status={status}")
     try:
+        expected_packages = getattr(resolver_result, "resolved_packages", None) or None
         staged = stage_candidate(
             target,
             candidate,
             staging_dir,
             timeout=min(timeout, 1800),
             runner=staging_runner or subprocess.run,
+            expected_packages=expected_packages,
         )
         validate_staged_candidate(staged)
     except StagingError as error:

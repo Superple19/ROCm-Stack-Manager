@@ -34,7 +34,7 @@ class CoreResolverTests(unittest.TestCase):
 
         self.assertIn("--dry-run", command)
         self.assertIn("--ignore-installed", command)
-        self.assertIn("--extra-index-url", command)
+        self.assertIn("--index-url", command)
         self.assertNotIn("--report", command)
         self.assertIn("torch==2.12.0+rocm7.14.0", command)
 

@@ -70,13 +70,26 @@ def _requirements(files):
     return "\n".join(lines) + ("\n" if lines else "")
 
 
-def stage_candidate(target, candidate, destination=None, *, timeout=1800, runner=subprocess.run):
+def stage_candidate(
+    target,
+    candidate,
+    destination=None,
+    *,
+    timeout=1800,
+    runner=subprocess.run,
+    expected_packages: dict[str, str] | None = None,
+):
     """Download a candidate and its resolved dependencies into a hash manifest."""
 
     if target.python_executable is None:
         raise StagingError("target Python executable was not found")
-    source_values = candidate.get("wheel_urls") or candidate.get("package_specs") or ()
-    sources: tuple[str, ...] = tuple(str(value) for value in source_values)
+    if expected_packages and not candidate.get("wheel_urls"):
+        sources: tuple[str, ...] = tuple(
+            f"{name}=={version}" for name, version in sorted(expected_packages.items())
+        )
+    else:
+        source_values = candidate.get("wheel_urls") or candidate.get("package_specs") or ()
+        sources = tuple(str(value) for value in source_values)
     if not sources:
         raise StagingError("candidate has no package sources to stage")
     digest = candidate_hash(candidate)
@@ -101,7 +114,9 @@ def stage_candidate(target, candidate, destination=None, *, timeout=1800, runner
         "--disable-pip-version-check",
     ]
     if candidate.get("index_url") and not candidate.get("wheel_urls"):
-        command.extend(("--extra-index-url", candidate["index_url"]))
+        command.extend(("--index-url", candidate["index_url"]))
+    if expected_packages and not candidate.get("wheel_urls"):
+        command.append("--no-deps")
     command.extend(sources)
     try:
         completed = runner(
@@ -140,6 +155,19 @@ def stage_candidate(target, candidate, destination=None, *, timeout=1800, runner
         )
     if not files:
         raise StagingError("candidate staging returned no installable artifacts")
+    if expected_packages:
+        actual = {
+            str(item["package"]).casefold().replace("_", "-"): str(item["version"])
+            for item in files
+        }
+        expected = {
+            str(name).casefold().replace("_", "-"): str(version)
+            for name, version in expected_packages.items()
+        }
+        if actual != expected:
+            raise StagingError(
+                f"staged artifacts drifted from resolver result: expected {sorted(expected.items())}, got {sorted(actual.items())}"
+            )
     requirements_path.write_text(_requirements(files), encoding="utf-8")
     manifest = {
         "schema_version": 1,
