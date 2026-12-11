@@ -1,7 +1,9 @@
 # ROCm Stack Manager
 
-An unofficial ROCm environment manager for ComfyUI installations. Other ROCm
-application adapters are reserved scaffolds and are not functional targets.
+An unofficial command-line ROCm environment manager for ComfyUI installations.
+See the [product specification](docs/SPECIFICATION.md), [data and safety contract](docs/CONTRACT.md),
+and [architecture](docs/architecture.md). The historical PySide6 interface is
+preserved at the Git tag `archive/gui-last`.
 
 The manager never assumes a machine-specific installation path. A target is
 provided explicitly or resolved relative to the current working directory.
@@ -36,68 +38,29 @@ git clone <repository-url>
 cd rocm-stack-manager
 uv sync --locked
 uv run --locked rocm-stack-manager --help
-uv sync --locked --extra ui
-uv run --locked rocm-stack-manager-gui
-# Or use the repository launcher:
-.\run-rocm-stack-manager.bat
 ```
 
-The examples below use `uv run --locked`, so activation is not required. On
-Linux, use the same commands and `./run-rocm-stack-manager.sh` for the UI.
+## Select and inspect a target
 
-The first command after installation detects an existing portable or
-virtual-environment layout:
+Use a verified Matrix Contract v2 ZIP and select the target and GFX explicitly
+when hardware detection cannot identify a single target. Copy the exact
+candidate ID from the `candidates` output after reviewing the list.
 
 ```powershell
-uv run --locked python -m rocm_stack_manager detect --target C:\path\to\comfyui-portable
-uv run --locked python -m rocm_stack_manager verify --target C:\path\to\comfyui-portable --json
-uv run --locked python -m rocm_stack_manager extensions report `
-  --target C:\path\to\comfyui-portable
-uv run --locked python -m rocm_stack_manager extensions plan `
-  --target C:\path\to\comfyui-portable `
-  --candidate <candidate-id>
-uv run --locked python -m rocm_stack_manager extensions resolve `
-  --target C:\path\to\comfyui-portable `
-  --catalog C:\path\to\rocm-evidence-matrix\data\catalog.json `
-  --candidate <candidate-id> --extension bitsandbytes
-uv run --locked python -m rocm_stack_manager extensions verify `
-  --target C:\path\to\comfyui-portable `
-  --catalog C:\path\to\rocm-evidence-matrix\data\catalog.json `
-  --candidate <candidate-id> --extension bitsandbytes `
-  --output .rocm-stack-manager\evidence\bitsandbytes.json
-uv run --locked python -m rocm_stack_manager extensions apply `
-  --target C:\path\to\comfyui-portable `
-  --candidate <candidate-id> --extension <extension-id> --apply
-uv run --locked python -m rocm_stack_manager extensions restore `
-  --target C:\path\to\comfyui-portable `
-  --backup C:\path\to\extensions-<timestamp>.json
-uv run --locked python -m rocm_stack_manager inventory `
-  --target C:\path\to\comfyui-portable `
-  --platform windows --gfx gfx1201 `
-  --candidate <candidate-id>
-uv run --locked python -m rocm_stack_manager install `
-  --target C:\path\to\comfyui-portable `
-  --platform windows --gfx gfx1201 `
-  --candidate <candidate-id>
-uv run --locked python -m rocm_stack_manager candidates `
-  --target C:\path\to\comfyui-portable `
-  --platform windows --channel stable
-uv run --locked python -m rocm_stack_manager candidates `
-  --target C:\path\to\comfyui-portable `
-  --platform windows --rocm 7.2.1
-uv run --locked python -m rocm_stack_manager plan `
-  --target C:\path\to\comfyui-portable `
-  --platform windows --candidate <candidate-id>
-uv run --locked python -m rocm_stack_manager resolve `
-  --target C:\path\to\comfyui-portable `
-  --platform windows --candidate <candidate-id>
-uv run --locked python -m rocm_stack_manager restore `
-  --target C:\path\to\comfyui-portable `
-  --backup C:\path\to\backup\packages-<timestamp>.json
-uv run --locked python -m rocm_stack_manager migrate-backup `
-  --backup C:\path\to\old-backup.json `
-  --output C:\path\to\backup\migrated.json
+$target = "C:\path\to\ComfyUI"
+$bundle = "C:\path\to\rocm-matrix-catalog-YYYY.MM.DD.zip"
+$selection = @("--target", $target, "--catalog-bundle", $bundle, "--gfx", "gfx1201")
+uv run --locked rocm-stack-manager detect --target $target
+uv run --locked rocm-stack-manager candidates @selection --channel stable
+$candidate = "candidate-id-from-the-list"
+uv run --locked rocm-stack-manager plan @selection --candidate $candidate
+uv run --locked rocm-stack-manager resolve @selection --candidate $candidate
+uv run --locked rocm-stack-manager verify --target $target --json
 ```
+
+Use the GFX identifier for the target GPU in place of the example
+`gfx1201`. The same Manager commands work on Linux with the target and
+bundle paths for that host.
 
 The selected target is expected to contain a `ComfyUI` directory with
 `main.py`, or to be the ComfyUI source directory itself. Python executables
@@ -113,19 +76,13 @@ evidence remains explicitly marked as `unknown`.
 Candidate output distinguishes `installable` records, which have exact
 package specifications or direct wheel URLs, from `artifact_only` records,
 which preserve availability evidence but cannot produce an install command.
-TheRock installable package sets are derived from Matrix `package_history`,
-including its resolver evidence. A current-channel combination that has not
-yet appeared in package history remains `artifact_only` instead of being
-assembled from independently latest package versions. Every candidate reports
-`resolver_status`; `not_collected` and `resolver_failed` never imply runtime or
-hardware compatibility.
-The `candidates` command shows only `installable` records by default. Use
-`--candidate-kind artifact_only` or `--candidate-kind all` when reviewing
-provenance; artifact-only records remain rejected by plan and install commands.
-When the catalog is from ROCM Evidence Matrix, the adjacent
-`profiles/comfyui/profile.json` is loaded automatically. Candidate output then
-includes the profile status and warnings without promoting a candidate to
-runtime compatibility.
+Manager derives TheRock candidates from Matrix `package_observations` and
+its bundled ComfyUI profile. It uses observations for the selected platform,
+Python tag, GFX, and source. Every candidate reports a resolver status
+separately from local runtime and hardware verification.
+The `candidates` command shows `installable` records by default. Use
+`--candidate-kind artifact_only` or `--candidate-kind all` to inspect other
+records. The included profile and its warnings are application policy.
 The `--rocm` filter includes historical candidates when the Matrix catalog has
 preserved their complete artifact evidence. A historical version is not shown
 as installable merely because a release name exists in documentation.
@@ -144,14 +101,17 @@ For a pinned Matrix release bundle, pass `--catalog-bundle` with either the
 ZIP asset or an extracted bundle directory. The Manager verifies its manifest,
 contract version, artifact paths, compatibility, and SHA-256 digests before
 loading `data/catalog.json`.
+Use a verified local Contract v2 bundle while the published Matrix asset is
+still on Contract v1. The
+[`catalog-2026.12.11` release](https://github.com/Superple19/ROCm-Evidence-Matrix/releases/tag/catalog-2026.12.11)
+is a v1 asset.
 
 Remote bundle loading requires the configured Release asset or trusted HTTPS
 mirror to be reachable and publicly readable. If it is unavailable, use
 `--catalog` or `--catalog-bundle` with a local source. Every local or cached
-catalog is bound to plans by the SHA-256 of the selected catalog file. The UI
-also reads validated `collection_status:*` artifacts and shows failed source
-IDs; a snapshot without those artifacts reports the source failure state as
-unknown rather than zero.
+catalog is bound to plans by the SHA-256 of the selected catalog file.
+Use `catalog-status` to inspect the catalog source, freshness, and recorded
+collection status.
 
 The `inventory` command reads installed distributions from the selected target
 Python and classifies them against one candidate. Compiled extensions without
@@ -196,8 +156,10 @@ package versions match the recorded requirements.
 All applies require a successful target-bound resolver preflight and an exact
 URL, filename, version, and SHA-256 for every resolved artifact.
 `--allow-unverified` can relax the plan's evidence policy.
-During an apply, stale managed ROCm and PyTorch packages are removed before
-the selected candidate is installed; unrelated application extensions remain.
+Before cleanup, Manager revalidates recorded package ownership using the
+installed version and RECORD SHA-256. A failed mutation triggers automatic
+rollback from the verified backup. On success, restore preserves the recorded
+ownership scope and records the restored distributions' current RECORD hashes.
 Plans warn when the selected package set does not include `torchaudio`; this is
 safe for image-only ComfyUI use but may affect audio workflows.
 The `restore` command (also available as `rollback`) accepts a current backup
@@ -224,59 +186,10 @@ The `resolve` command runs one selected core candidate through
 write Matrix evidence, and returns `resolver_verified` or `resolver_failed`
 for that candidate only. Use `--output` to save an explicit local result.
 
-The optional PySide6 interface is an inspection and safety-gated operation
-layer over the same core services. Its workspace shell has an `Overview`
-page, `Candidates`, `Extensions`, `Activity`, and `Settings` pages, with a
-global adapter/target bar and a sidebar for navigation. Overview shows compact
-Target, Package snapshot, and Matrix catalog status surfaces; the package card
-keeps ROCm, Torch, TorchVision, and TorchAudio as separate metrics. Long package
-records are available through `View details`, not hover tooltips. Candidates
-uses a filter rail, a list-detail layout, and an action bar for verification and
-  dry-runs. Candidate rows show version set, GFX, Python, platform, candidate kind,
-  evidence, resolver state, and text warnings; stable identity and provenance stay
-  in the details pane. Extensions shows a compact status table with a separate
-  evidence details pane and an explicit `Refresh inventory` action. Activity is
-  summary-first: each operation is a selectable timeline item whose formatted JSON
-  can be copied or saved on demand. Candidate filters
-include distribution family, current/historical lifecycle, channel, ROCm
-version, and candidate state. Core package apply and package/extension restore
-require a completed dry-run, target-local backup, and explicit confirmation.
-Extension apply remains disabled unless every selected extension has exact Matrix
-source and evidence.
-  The UI persists harmless preferences such as the last target/catalog paths
-  independently, filters, selected page, startup snapshot and no-auto-refresh
-  preferences, appearance choices, activity retention, and window geometry through
-the platform settings store.
-It does not persist detection results, candidates, dry-run plans, restore plans,
-or apply approvals. A saved path is used at startup only for the read-only
-snapshot described below. When a
-saved target still exists, startup detects its layout and reads target-local
-package metadata plus the extension inventory. When a saved catalog path is a
-real local file, startup loads and hash-validates it without network access.
-If the saved target, catalog, and GFX filter are all available, the UI may
-populate the candidate table, but it never selects a candidate automatically.
-Startup does not import Torch for runtime verification, probe hardware, run a
-tensor smoke test, refresh the official catalog, resolve packages, or create a
-plan. Full runtime/hardware verification remains an explicit `Verify target`
-action.
-Target and catalog workers prepare results without mutating shared state; only
-the latest generation is committed. Changing either context invalidates all
-candidate and restore plans. Target/catalog controls are locked while an apply
-or restore runs, and operation failures remain visible.
-After target detection, the UI also runs a local ComfyUI extension inventory
-without network access. Installed extensions are shown separately from Matrix
-claim status; an installed extension with missing ABI evidence remains
-`unknown` and cannot produce an install command.
-The UI does not perform a host hardware probe on startup. After explicit target
-detection, `Verify target` probes the target Python and target-local tools for
-runtime and hardware evidence. Multiple detected GFX targets remain a manual
-selection; no GFX value is inferred from a GPU name or hardcoded into the
-interface. The shared hardware layer can also use target-local or explicitly
-available `hipInfo`/`rocminfo` tools for native runtimes such as Ollama.
-
-On Linux, install the optional UI with `uv sync --locked --extra ui`, then run
-`./run-rocm-stack-manager.sh`. The launcher resolves its own repository root
-and passes additional arguments to the UI.
+See the [Contract v2 E2E procedure](docs/bundle-e2e-smoke.md) for an
+isolated install, upgrade, and rollback exercise. The
+[older ComfyUI smoke test](docs/existing-comfyui-e2e.md) records historical
+results with Contract v1.
 
 ## Repository layout
 
@@ -293,11 +206,9 @@ rocm-stack-manager/
 │     │  ├─ backup.py
 │     │  ├─ verify.py
 │     │  └─ launch.py
-│     ├─ adapters/
-│     │  ├─ comfyui/
-│     │  └─ ollama/
-│     ├─ cli.py
-│     └─ ui/
+│     ├─ adapters/comfyui/
+│     ├─ data/profiles/comfyui/
+│     └─ cli.py
 ├─ tests/
 ├─ docs/
 ├─ LICENSE
@@ -306,9 +217,8 @@ rocm-stack-manager/
 └─ pyproject.toml
 ```
 
-Compatibility facts remain canonical in ROCm Evidence Matrix. The adapters
-consume those profiles and keep application-specific installation and launch
-behavior separate.
+Compatibility observations come from ROCm Evidence Matrix. The Manager ships
+the ComfyUI profile and keeps application-specific behavior in its adapter.
 
 ## Development
 

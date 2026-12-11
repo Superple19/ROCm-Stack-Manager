@@ -1,5 +1,8 @@
 # Working snapshot usage
 
+> Historical snapshot of the GUI-era Manager. For the current CLI and its
+> requirements, see the [README](../README.md) and [specification](SPECIFICATION.md).
+
 This repository is a working snapshot, not a release. It does not publish a
 package, tag a version, or install anything in the background.
 

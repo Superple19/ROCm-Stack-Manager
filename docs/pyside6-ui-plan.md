@@ -1,5 +1,8 @@
 # PySide6 UI Plan
 
+> Historical design record for the PySide6 interface, preserved at Git tag
+> `archive/gui-last`. The current branch provides the Manager CLI.
+
 ## Purpose
 
 Add an optional desktop interface for ROCm Stack Manager without moving

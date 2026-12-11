@@ -22,7 +22,7 @@
   2. **User-supplied `--backup-wheelhouse <dir>`**: verified local wheel/sdist matching exact `(package, version)` for externally installed packages.
   3. **PEP 610 `direct_url.json` single-origin archive** or **standard PyPI package**: downloaded from that single origin (`--no-deps`). A direct archive must provide an original SHA-256 that matches its downloaded bytes.
   4. **Unarchivable / unknown-origin packages**: **ABORT before mutating the environment** (`InstallationError`). Manager never guesses `--extra-index-url` or silently degrades to `network_version_pinned`.
-- Every backup records `owned_packages_snapshot` (the revalidated ownership manifest at backup time). Both automatic post-mutation rollback and manual `apply_restore` restore this exact ownership snapshot (never transferring unowned packages into Manager ownership).
+- Every pre-change backup records `owned_packages_snapshot` (the revalidated ownership manifest at backup time). Automatic and manual restore preserve the recorded ownership scope. The restore function writes the restored distributions' current RECORD hashes after a successful restore.
 - Because `pip`-based restoration can itself fail on OS/filesystem errors, recovery is defined strictly as **Verified Rollback** (not atomic transactional recovery).
 
 ## 5. Supply-Chain Isolation

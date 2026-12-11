@@ -1,5 +1,9 @@
 # Existing ComfyUI E2E
 
+> Historical validation against Matrix Contract v1. Preserve these results
+> with their original inputs. For the current Contract v2 upgrade and rollback
+> procedure, see the [Contract v2 E2E guide](bundle-e2e-smoke.md).
+
 This smoke test validates Manager against a real, version-pinned ComfyUI
 source checkout and a disposable target environment. It does not modify a
 user's production ComfyUI installation.
