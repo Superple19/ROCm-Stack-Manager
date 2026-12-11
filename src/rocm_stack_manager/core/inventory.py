@@ -185,3 +185,55 @@ def collect_inventory(target, candidate=None, timeout=30):
         return PackageInventory(target.root, target.python_executable, (), "not_detected", f"invalid inventory output: {error}")
     packages = classify_packages(document.get("packages", ()), candidate)
     return PackageInventory(target.root, target.python_executable, packages, "detected")
+
+
+_RECORD_PROBE_SCRIPT = r"""
+import hashlib, json
+from importlib import metadata
+
+out = {}
+for dist in metadata.distributions():
+    name = dist.metadata.get("Name") if dist.metadata else None
+    if not name:
+        continue
+    key = name.casefold().replace("_", "-")
+    rec_text = dist.read_text("RECORD")
+    rec_sha = hashlib.sha256(rec_text.encode("utf-8")).hexdigest() if isinstance(rec_text, str) else None
+    direct_url = dist.read_text("direct_url.json")
+    out[key] = {
+        "version": str(dist.version),
+        "record_sha256": rec_sha,
+        "direct_url": direct_url if isinstance(direct_url, str) else None,
+    }
+print(json.dumps(out, sort_keys=True))
+"""
+
+
+def probe_installed_package_records(target, *, timeout=30) -> dict[str, dict] | None:
+    """Probe installed package versions, PEP 376 RECORD SHA-256, and PEP 610 direct_url.json."""
+
+    python = getattr(target, "python_executable", None)
+    if python is None:
+        return None
+    python_path = Path(python)
+    if not python_path.is_file() or python_path.stat().st_size == 0:
+        return None
+    try:
+        completed = subprocess.run(
+            [str(python), "-c", _RECORD_PROBE_SCRIPT],
+            cwd=str(target.comfyui_dir),
+            env=clean_environment(target),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0:
+        return None
+    try:
+        payload = json.loads((completed.stdout or "").strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None

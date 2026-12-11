@@ -438,3 +438,88 @@ class InstallPlanTests(unittest.TestCase):
         self.assertIn("--force-reinstall", run.call_args_list[3].args[0])
         self.assertIn("Automatic rollback status: returncode=0", result.output)
         self.assertEqual(owned_after, {"rocm-bootstrap"})
+
+    def test_ownership_revalidation_revokes_same_version_external_reinstall(self):
+        from rocm_stack_manager.core.install import revalidate_owned_document, write_ownership_document
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = self._target(Path(directory))
+            write_ownership_document(
+                target,
+                {
+                    "packages": {
+                        "torch": {"version": "2.15.0+rocm10.2.0", "record_sha256": "a" * 64},
+                        "rocm": {"version": "10.2.0", "record_sha256": "b" * 64},
+                    },
+                    "staged_artifacts": {},
+                },
+            )
+            revalidated = revalidate_owned_document(
+                target,
+                installed_records={
+                    # Same version as recorded, but RECORD SHA-256 changed -> externally reinstalled!
+                    "torch": {"version": "2.15.0+rocm10.2.0", "record_sha256": "c" * 64, "direct_url": None},
+                    "rocm": {"version": "10.2.0", "record_sha256": "b" * 64, "direct_url": None},
+                },
+            )
+            self.assertEqual(set(revalidated["packages"]), {"rocm"})
+
+    def test_backup_wheelhouse_reuses_manager_owned_and_user_wheels_offline(self):
+        from rocm_stack_manager.core.backup import stage_backup_wheelhouse
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = self._target(root)
+            staged = self._staged(root)
+            torch_wheel = staged.artifacts_path / "torch-2.12.0-cp312-cp312-win_amd64.whl"
+            torch_sha = hashlib.sha256(torch_wheel.read_bytes()).hexdigest()
+
+            user_wh = root / "user-wheels"
+            user_wh.mkdir()
+            ext_wheel = user_wh / "rocm_bootstrap-0.3.0-py3-none-any.whl"
+            ext_wheel.write_bytes(b"user-wheel-bytes")
+
+            req_path = root / "backup.txt"
+            req_path.write_text("torch==2.12.0\nrocm-bootstrap==0.3.0\n", encoding="utf-8")
+            backup = BackupSnapshot(root / "backup.json", req_path, "", ("torch==2.12.0", "rocm-bootstrap==0.3.0"))
+
+            def fail_if_network_called(*_args, **_kwargs):
+                raise AssertionError("network pip download should not be called when all wheels are locally verified")
+
+            archived = stage_backup_wheelhouse(
+                target,
+                backup,
+                runner=fail_if_network_called,
+                owned_artifacts={
+                    "torch": {
+                        "version": "2.12.0",
+                        "artifact_sha256": torch_sha,
+                        "filename": torch_wheel.name,
+                        "wheelhouse_path": str(staged.artifacts_path),
+                    }
+                },
+                user_wheelhouse=user_wh,
+            )
+            self.assertEqual({item["package"] for item in archived.files}, {"torch", "rocm-bootstrap"})
+
+    def test_manual_apply_restore_preserves_exact_owned_packages_snapshot(self):
+        from rocm_stack_manager.core.install import apply_restore, read_owned_packages
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = self._target(root)
+            req_path = root / "backup.txt"
+            req_path.write_text("rocm-bootstrap==0.3.0\ntorch==2.12.0\n", encoding="utf-8")
+            # Backup had rocm-bootstrap (unowned!) and torch (Manager-owned).
+            backup = BackupSnapshot(
+                root / "backup.json",
+                req_path,
+                "",
+                ("rocm-bootstrap==0.3.0", "torch==2.12.0"),
+                owned_packages_snapshot={"packages": {"torch": {"version": "2.12.0", "record_sha256": None}}, "staged_artifacts": {}},
+            )
+            ok = type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            with patch("rocm_stack_manager.core.install.subprocess.run", return_value=ok):
+                res = apply_restore(target, backup)
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(read_owned_packages(target), {"torch"})

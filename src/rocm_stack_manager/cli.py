@@ -180,6 +180,7 @@ def parse_args(argv=None):
     install.add_argument("--allow-unverified", action="store_true")
     install.add_argument("--apply", action="store_true", help="Apply after creating a package backup")
     install.add_argument("--backup-dir", type=Path, help="Optional backup directory")
+    install.add_argument("--backup-wheelhouse", type=Path, help="Optional local wheelhouse directory for externally installed packages")
     install.add_argument("--json", action="store_true", dest="json_output")
 
     restore = subparsers.add_parser(
@@ -762,6 +763,7 @@ def main(argv=None):
                     candidate,
                     allow_unverified=args.allow_unverified,
                     backup_dir=args.backup_dir,
+                    backup_wheelhouse=args.backup_wheelhouse,
                 )
             else:
                 result = dry_run_install(target, candidate, allow_unverified=args.allow_unverified)

@@ -44,6 +44,7 @@ class BackupSnapshot:
     schema_version: int = CORE_BACKUP_SCHEMA_VERSION
     restore_mode: str = "network_version_pinned"
     wheelhouse_error: str | None = None
+    owned_packages_snapshot: dict | None = None
 
     def as_dict(self):
         return {
@@ -61,6 +62,9 @@ class BackupSnapshot:
             ),
             "restore_mode": self.restore_mode,
             "wheelhouse_error": self.wheelhouse_error,
+            "owned_packages_snapshot": (
+                dict(self.owned_packages_snapshot) if isinstance(self.owned_packages_snapshot, dict) else None
+            ),
         }
 
 
@@ -172,8 +176,54 @@ def _resolve_backup_path(backup_path, value):
     return candidate
 
 
-def stage_backup_wheelhouse(target, backup, *, timeout=1800, runner=subprocess.run):
-    """Download the pre-change environment into a disposable wheelhouse."""
+def _index_local_wheelhouse(directory: Path | None) -> dict[tuple[str, str], Path]:
+    if directory is None:
+        return {}
+    path = Path(directory).expanduser().resolve()
+    if not path.is_dir():
+        raise BackupError(f"backup wheelhouse directory does not exist: {path}")
+    indexed: dict[tuple[str, str], Path] = {}
+    for entry in sorted(path.iterdir()):
+        if not entry.is_file() or entry.name.endswith(".metadata"):
+            continue
+        try:
+            pkg, ver = _artifact_identity(entry)
+        except BackupError:
+            continue
+        indexed[(pkg, ver)] = entry
+    return indexed
+
+
+def _copy_verified_owned_artifact(owned_entry: dict | None, expected_version: str, dest_dir: Path) -> bool:
+    if not isinstance(owned_entry, dict):
+        return False
+    if str(owned_entry.get("version") or "") != expected_version:
+        return False
+    wh_path = owned_entry.get("wheelhouse_path")
+    filename = owned_entry.get("filename")
+    expected_sha = owned_entry.get("artifact_sha256")
+    if not (isinstance(wh_path, str) and isinstance(filename, str) and isinstance(expected_sha, str)):
+        return False
+    source = Path(wh_path) / filename
+    if not source.is_file():
+        return False
+    if hashlib.sha256(source.read_bytes()).hexdigest().lower() != expected_sha.lower():
+        return False
+    shutil.copy2(source, dest_dir / source.name)
+    return True
+
+
+def stage_backup_wheelhouse(
+    target,
+    backup,
+    *,
+    timeout=1800,
+    runner=subprocess.run,
+    owned_artifacts: dict[str, dict] | None = None,
+    user_wheelhouse: Path | str | None = None,
+    installed_records: dict[str, dict] | None = None,
+):
+    """Archive pre-change packages using verified local provenance before single-origin PyPI download."""
 
     if target.python_executable is None:
         raise BackupError("target Python executable was not found")
@@ -183,35 +233,70 @@ def stage_backup_wheelhouse(target, backup, *, timeout=1800, runner=subprocess.r
     root = Path(tempfile.mkdtemp(prefix=f".{backup.path.stem}-archive-", dir=backup.path.parent))
     artifacts_path = root / "wheelhouse"
     artifacts_path.mkdir()
-    command = [
-        str(target.python_executable),
-        "-m",
-        "pip",
-        "download",
-        "--dest",
-        str(artifacts_path),
-        "--no-input",
-        "--disable-pip-version-check",
-        "--requirement",
-        str(backup.requirements_path),
-    ]
-    try:
-        completed = runner(
-            command,
-            cwd=str(target.comfyui_dir),
-            env=clean_environment(target),
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        shutil.rmtree(root, ignore_errors=True)
-        raise BackupError(f"pre-change package archive failed: {type(error).__name__}: {error}") from error
-    if completed.returncode != 0:
-        output = ((completed.stdout or "") + (completed.stderr or "")).strip()
-        shutil.rmtree(root, ignore_errors=True)
-        raise BackupError(f"pre-change package archive failed: {output[-1000:]}")
+
+    owned_map = {canonicalize_name(k): v for k, v in (owned_artifacts or {}).items() if isinstance(v, dict)}
+    user_index = _index_local_wheelhouse(Path(user_wheelhouse) if user_wheelhouse else None)
+    records_map = {canonicalize_name(k): v for k, v in (installed_records or {}).items() if isinstance(v, dict)}
+
+    remaining_specs: list[str] = []
+    direct_urls: list[str] = []
+    for pkg, ver in sorted(expected.items()):
+        if _copy_verified_owned_artifact(owned_map.get(pkg), ver, artifacts_path):
+            continue
+        user_file = user_index.get((pkg, ver))
+        if user_file is not None:
+            shutil.copy2(user_file, artifacts_path / user_file.name)
+            continue
+        direct_raw = records_map.get(pkg, {}).get("direct_url")
+        if isinstance(direct_raw, str) and direct_raw.strip():
+            try:
+                direct_doc = json.loads(direct_raw)
+            except json.JSONDecodeError:
+                direct_doc = None
+            url = direct_doc.get("url") if isinstance(direct_doc, dict) else None
+            if isinstance(url, str) and url.startswith(("https://", "http://")):
+                direct_urls.append(url)
+                continue
+        remaining_specs.append(f"{pkg}=={ver}")
+
+    if remaining_specs or direct_urls:
+        command = [
+            str(target.python_executable),
+            "-m",
+            "pip",
+            "download",
+            "--dest",
+            str(artifacts_path),
+            "--no-input",
+            "--no-deps",
+            "--disable-pip-version-check",
+        ]
+        if not owned_artifacts and not user_wheelhouse and not direct_urls and len(remaining_specs) == len(expected):
+            command.extend(("--requirement", str(backup.requirements_path)))
+        else:
+            command.extend(direct_urls)
+            command.extend(remaining_specs)
+        try:
+            completed = runner(
+                command,
+                cwd=str(target.comfyui_dir),
+                env=clean_environment(target),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            shutil.rmtree(root, ignore_errors=True)
+            raise BackupError(f"pre-change package archive failed: {type(error).__name__}: {error}") from error
+        if completed.returncode != 0:
+            output = ((completed.stdout or "") + (completed.stderr or "")).strip()
+            shutil.rmtree(root, ignore_errors=True)
+            raise BackupError(
+                "pre-change package archive failed without verified provenance "
+                "(supply --backup-wheelhouse <dir> for externally installed packages): "
+                f"{output[-1000:]}"
+            )
 
     files = []
     archived = {}
@@ -321,6 +406,7 @@ def attach_wheelhouse(backup, staged):
         wheelhouse_requirements_path=requirements_path,
         schema_version=CORE_BACKUP_SCHEMA_VERSION,
         restore_mode="offline_hash_verified",
+        owned_packages_snapshot=backup.owned_packages_snapshot,
     )
 
 
@@ -378,7 +464,7 @@ def _validate_wheelhouse(backup_path, document, requirements):
     return wheelhouse, hashed_requirements
 
 
-def create_backup(target, destination=None, timeout=60):
+def create_backup(target, destination=None, timeout=60, *, owned_snapshot=None):
     """Save target Python's exact ``pip freeze --all`` output."""
 
     if target.python_executable is None:
@@ -409,18 +495,18 @@ def create_backup(target, destination=None, timeout=60):
     requirements_text = _requirements_text(requirements)
     _atomic_write_text(requirements_path, requirements_text)
     requirements_sha256 = hashlib.sha256(requirements_path.read_bytes()).hexdigest()
-    _atomic_write(
-        path,
-        {
-            "schema_version": CORE_BACKUP_SCHEMA_VERSION,
-            "created_at": created_at,
-            "target_root": str(target.root),
-            "python_executable": str(target.python_executable),
-            "requirements_path": requirements_path.name,
-            "requirements": list(requirements),
-            "requirements_sha256": requirements_sha256,
-        },
-    )
+    backup_document = {
+        "schema_version": CORE_BACKUP_SCHEMA_VERSION,
+        "created_at": created_at,
+        "target_root": str(target.root),
+        "python_executable": str(target.python_executable),
+        "requirements_path": requirements_path.name,
+        "requirements": list(requirements),
+        "requirements_sha256": requirements_sha256,
+    }
+    if isinstance(owned_snapshot, dict):
+        backup_document["owned_packages_snapshot"] = owned_snapshot
+    _atomic_write(path, backup_document)
     return BackupSnapshot(
         path=path,
         requirements_path=requirements_path,
@@ -430,6 +516,7 @@ def create_backup(target, destination=None, timeout=60):
         python_executable=str(target.python_executable),
         requirements_sha256=requirements_sha256,
         schema_version=CORE_BACKUP_SCHEMA_VERSION,
+        owned_packages_snapshot=owned_snapshot if isinstance(owned_snapshot, dict) else None,
     )
 
 
@@ -613,6 +700,11 @@ def load_backup(path, *, materialize=True, allow_network_restore=False):
             "offline_hash_verified" if wheelhouse_path else "network_version_pinned"
         ),
         wheelhouse_error=wheelhouse_error,
+        owned_packages_snapshot=(
+            document.get("owned_packages_snapshot")
+            if isinstance(document.get("owned_packages_snapshot"), dict)
+            else None
+        ),
     )
 
 

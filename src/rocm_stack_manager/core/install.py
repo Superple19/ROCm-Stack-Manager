@@ -16,7 +16,7 @@ from .backup import (
     stage_backup_wheelhouse,
 )
 from .env import clean_environment
-from .inventory import collect_inventory
+from .inventory import collect_inventory, probe_installed_package_records
 from .planning import (
     InstallPlan,
     InstallationError,
@@ -36,41 +36,165 @@ def ownership_manifest_path(target) -> Path:
     return Path(target.root) / ".rocm-stack-manager" / "managed-ownership.json"
 
 
-def read_owned_packages(target) -> set[str]:
-    """Return normalized package names previously installed and owned by Manager."""
+def read_ownership_document(target) -> dict:
+    """Return normalized ownership document (supports v1 list and v2 record map)."""
 
     path = ownership_manifest_path(target)
     if not path.is_file():
-        return set()
+        return {"schema_version": 2, "packages": {}, "staged_artifacts": {}}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return set()
-    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
-        return set()
-    items = payload.get("packages")
-    if not isinstance(items, list):
-        return set()
-    return {normalize_package_name(name) for name in items if isinstance(name, str) and name}
+        return {"schema_version": 2, "packages": {}, "staged_artifacts": {}}
+    if not isinstance(payload, dict):
+        return {"schema_version": 2, "packages": {}, "staged_artifacts": {}}
+    sv = payload.get("schema_version")
+    if sv == 1 and isinstance(payload.get("packages"), list):
+        return {
+            "schema_version": 2,
+            "target_root": payload.get("target_root"),
+            "candidate_id": payload.get("candidate_id"),
+            "updated_at": payload.get("updated_at"),
+            "packages": {
+                normalize_package_name(name): {"version": None, "record_sha256": None}
+                for name in payload["packages"]
+                if isinstance(name, str) and name
+            },
+            "staged_artifacts": {},
+        }
+    if sv == 2 and isinstance(payload.get("packages"), dict):
+        return {
+            "schema_version": 2,
+            "target_root": payload.get("target_root"),
+            "candidate_id": payload.get("candidate_id"),
+            "updated_at": payload.get("updated_at"),
+            "packages": {
+                normalize_package_name(k): dict(v)
+                for k, v in payload["packages"].items()
+                if isinstance(k, str) and isinstance(v, dict)
+            },
+            "staged_artifacts": {
+                normalize_package_name(k): dict(v)
+                for k, v in (payload.get("staged_artifacts") or {}).items()
+                if isinstance(k, str) and isinstance(v, dict)
+            },
+        }
+    return {"schema_version": 2, "packages": {}, "staged_artifacts": {}}
 
 
-def write_owned_packages(target, packages, *, candidate_id=None) -> Path:
-    """Atomically persist the set of managed packages owned by Manager for this target."""
+def read_owned_packages(target) -> set[str]:
+    """Return normalized package names recorded as owned by Manager."""
+
+    doc = read_ownership_document(target)
+    return set(doc["packages"])
+
+
+def revalidate_owned_document(target, *, installed_records: dict[str, dict] | None = None) -> dict:
+    """Revalidate recorded ownership against installed versions and PEP 376 RECORD SHA-256."""
+
+    doc = read_ownership_document(target)
+    if not doc["packages"] and not doc["staged_artifacts"]:
+        return doc
+    if installed_records is None:
+        installed_records = probe_installed_package_records(target)
+    if installed_records is None:
+        return doc
+
+    def _matches(pkg: str, rec: dict) -> bool:
+        inst = installed_records.get(pkg)
+        if not isinstance(inst, dict):
+            return False
+        recorded_ver = rec.get("version")
+        if recorded_ver is not None and str(inst.get("version") or "") != str(recorded_ver):
+            return False
+        recorded_rec_sha = rec.get("record_sha256")
+        if recorded_rec_sha is not None and inst.get("record_sha256") != recorded_rec_sha:
+            return False
+        return True
+
+    return {
+        **doc,
+        "packages": {pkg: rec for pkg, rec in doc["packages"].items() if _matches(pkg, rec)},
+        "staged_artifacts": {
+            pkg: rec for pkg, rec in doc["staged_artifacts"].items() if _matches(pkg, rec)
+        },
+    }
+
+
+def write_ownership_document(target, document: dict, *, candidate_id=None) -> Path:
+    """Atomically persist a v2 managed-ownership.json document."""
 
     path = ownership_manifest_path(target)
     path.parent.mkdir(parents=True, exist_ok=True)
-    normalized = sorted({normalize_package_name(name) for name in packages if name and is_managed_package(name)})
+    raw_packages = document.get("packages") or {}
+    packages_map = {
+        normalize_package_name(name): dict(meta)
+        for name, meta in sorted(raw_packages.items())
+        if name and is_managed_package(name) and isinstance(meta, dict)
+    }
+    raw_staged = document.get("staged_artifacts") or {}
+    staged_map = {
+        normalize_package_name(name): dict(meta)
+        for name, meta in sorted(raw_staged.items())
+        if name and isinstance(meta, dict)
+    }
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "target_root": str(Path(target.root).expanduser().resolve()),
-        "candidate_id": candidate_id,
+        "candidate_id": candidate_id if candidate_id is not None else document.get("candidate_id"),
         "updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-        "packages": normalized,
+        "packages": packages_map,
+        "staged_artifacts": staged_map,
     }
     temporary = path.with_name(f".{path.name}.tmp")
     temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(temporary, path)
     return path
+
+
+def write_owned_packages(
+    target,
+    packages,
+    *,
+    candidate_id=None,
+    staged=None,
+    installed_records: dict[str, dict] | None = None,
+) -> Path:
+    """Atomically persist managed packages owned by Manager (with RECORD SHA-256 & wheelhouse provenance)."""
+
+    staged_by_pkg: dict[str, dict] = {}
+    wheelhouse_dir = str(getattr(staged, "artifacts_path", "")) if staged is not None else None
+    for item in getattr(staged, "files", ()) or ():
+        if isinstance(item, dict) and item.get("package"):
+            key = normalize_package_name(item["package"])
+            inst = (installed_records or {}).get(key) or {}
+            staged_by_pkg[key] = {
+                "version": str(item.get("version") or inst.get("version") or "") or None,
+                "artifact_sha256": item.get("sha256"),
+                "filename": item.get("filename"),
+                "source_url": item.get("source"),
+                "wheelhouse_path": wheelhouse_dir,
+                "record_sha256": inst.get("record_sha256"),
+            }
+
+    packages_map: dict[str, dict] = {}
+    for name in packages:
+        if not (name and is_managed_package(name)):
+            continue
+        key = normalize_package_name(name)
+        if key in staged_by_pkg:
+            packages_map[key] = dict(staged_by_pkg[key])
+        else:
+            inst = (installed_records or {}).get(key) or {}
+            packages_map[key] = {
+                "version": inst.get("version"),
+                "record_sha256": inst.get("record_sha256"),
+            }
+    return write_ownership_document(
+        target,
+        {"packages": packages_map, "staged_artifacts": staged_by_pkg},
+        candidate_id=candidate_id,
+    )
 
 
 def _staged_managed_packages(staged) -> set[str]:
@@ -81,8 +205,9 @@ def _staged_managed_packages(staged) -> set[str]:
     return names
 
 
-def _stale_managed_packages(target, candidate, staged=None):
-    owned = read_owned_packages(target)
+def _stale_managed_packages(target, candidate, staged=None, *, owned: set[str] | None = None):
+    if owned is None:
+        owned = set(revalidate_owned_document(target)["packages"])
     if not owned:
         return ()
     inventory = collect_inventory(target, candidate)
@@ -153,6 +278,7 @@ def apply_install(
     staging_runner=None,
     backup_runner=None,
     staging_dir=None,
+    backup_wheelhouse=None,
     **binding,
 ):
     """Run the planned pip command after an explicit backup and approval."""
@@ -211,8 +337,11 @@ def apply_install(
         validate_staged_candidate(staged)
     except StagingError as error:
         raise InstallationError(str(error)) from error
+    installed_records = probe_installed_package_records(target)
+    pre_owned_doc = revalidate_owned_document(target, installed_records=installed_records)
+    owned_artifacts_for_backup = {**pre_owned_doc.get("packages", {}), **pre_owned_doc.get("staged_artifacts", {})}
     if backup is None:
-        backup = create_backup(target, backup_dir)
+        backup = create_backup(target, backup_dir, owned_snapshot=pre_owned_doc)
     if not backup.path.is_file():
         raise InstallationError(f"package backup is missing: {backup.path}")
     archived = None
@@ -222,6 +351,9 @@ def apply_install(
             backup,
             timeout=min(timeout, 1800),
             runner=backup_runner or subprocess.run,
+            owned_artifacts=owned_artifacts_for_backup or None,
+            user_wheelhouse=backup_wheelhouse,
+            installed_records=installed_records,
         )
         backup = attach_wheelhouse(backup, archived)
     except (BackupError, OSError, ValueError) as error:
@@ -239,8 +371,7 @@ def apply_install(
         "--no-input",
         *staged.install_command,
     )
-    pre_owned = read_owned_packages(target)
-    stale_packages = _stale_managed_packages(target, candidate, staged)
+    stale_packages = _stale_managed_packages(target, candidate, staged, owned=set(pre_owned_doc["packages"]))
     output_prefix = ""
     if stale_packages:
         cleanup_command = [str(target.python_executable), "-m", "pip", "uninstall", "--yes", *stale_packages]
@@ -290,7 +421,7 @@ def apply_install(
         rollback_note = ""
         if stale_packages:
             rollback = apply_restore(target, backup, timeout=timeout)
-            write_owned_packages(target, pre_owned, candidate_id=f"rollback:{backup.path.name}")
+            write_ownership_document(target, pre_owned_doc, candidate_id=f"rollback:{backup.path.name}")
             rollback_note = f"\nAutomatic rollback status: returncode={rollback.returncode}\n"
         return InstallResult(
             plan=plan,
@@ -303,14 +434,17 @@ def apply_install(
         )
     output = output_prefix + (completed.stdout or "") + (completed.stderr or "")
     if completed.returncode == 0:
+        post_records = probe_installed_package_records(target)
         write_owned_packages(
             target,
             candidate_managed_packages(candidate) | _staged_managed_packages(staged),
             candidate_id=candidate.get("id"),
+            staged=staged,
+            installed_records=post_records,
         )
     elif stale_packages:
         rollback = apply_restore(target, backup, timeout=timeout)
-        write_owned_packages(target, pre_owned, candidate_id=f"rollback:{backup.path.name}")
+        write_ownership_document(target, pre_owned_doc, candidate_id=f"rollback:{backup.path.name}")
         output += f"\nAutomatic rollback status: returncode={rollback.returncode}\n{rollback.output}"
     return InstallResult(
         plan=plan,
@@ -453,12 +587,29 @@ def apply_restore(target, backup, timeout=3600):
     except (OSError, subprocess.TimeoutExpired) as error:
         return InstallResult(plan=plan, applied=True, returncode=1, output=f"{type(error).__name__}: {error}")
     if completed.returncode == 0:
-        restored_managed = {
-            package_name_from_requirement(req)
-            for req in (getattr(backup, "requirements", ()) or ())
-            if is_managed_package(package_name_from_requirement(req))
-        }
-        write_owned_packages(target, restored_managed, candidate_id=f"backup:{backup.path.name}")
+        owned_snapshot = getattr(backup, "owned_packages_snapshot", None)
+        if isinstance(owned_snapshot, dict):
+            restored_doc = dict(owned_snapshot)
+            post_records = probe_installed_package_records(target)
+            if post_records:
+                for map_key in ("packages", "staged_artifacts"):
+                    entries = restored_doc.get(map_key)
+                    if isinstance(entries, dict):
+                        updated = {}
+                        for pkg_name, meta in entries.items():
+                            item = dict(meta) if isinstance(meta, dict) else {}
+                            if pkg_name in post_records:
+                                item["record_sha256"] = post_records[pkg_name].get("record_sha256")
+                            updated[pkg_name] = item
+                        restored_doc[map_key] = updated
+            write_ownership_document(target, restored_doc, candidate_id=f"backup:{backup.path.name}")
+        else:
+            restored_managed = {
+                package_name_from_requirement(req)
+                for req in (getattr(backup, "requirements", ()) or ())
+                if is_managed_package(package_name_from_requirement(req))
+            }
+            write_owned_packages(target, restored_managed, candidate_id=f"backup:{backup.path.name}")
     return InstallResult(
         plan=plan,
         applied=True,
@@ -502,12 +653,29 @@ def apply_extension_restore(target, backup: ExtensionBackupSnapshot, timeout=360
             output=f"{type(error).__name__}: {error}",
         )
     if completed.returncode == 0:
-        restored_managed = {
-            package_name_from_requirement(req)
-            for req in (getattr(backup, "requirements", ()) or ())
-            if is_managed_package(package_name_from_requirement(req))
-        }
-        write_owned_packages(target, restored_managed, candidate_id=f"backup:{backup.path.name}")
+        owned_snapshot = getattr(backup, "owned_packages_snapshot", None)
+        if isinstance(owned_snapshot, dict):
+            restored_doc = dict(owned_snapshot)
+            post_records = probe_installed_package_records(target)
+            if post_records:
+                for map_key in ("packages", "staged_artifacts"):
+                    entries = restored_doc.get(map_key)
+                    if isinstance(entries, dict):
+                        updated = {}
+                        for pkg_name, meta in entries.items():
+                            item = dict(meta) if isinstance(meta, dict) else {}
+                            if pkg_name in post_records:
+                                item["record_sha256"] = post_records[pkg_name].get("record_sha256")
+                            updated[pkg_name] = item
+                        restored_doc[map_key] = updated
+            write_ownership_document(target, restored_doc, candidate_id=f"backup:{backup.path.name}")
+        else:
+            restored_managed = {
+                package_name_from_requirement(req)
+                for req in (getattr(backup, "requirements", ()) or ())
+                if is_managed_package(package_name_from_requirement(req))
+            }
+            write_owned_packages(target, restored_managed, candidate_id=f"backup:{backup.path.name}")
     return InstallResult(
         plan=plan,
         applied=True,
