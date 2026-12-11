@@ -265,18 +265,26 @@ def stage_backup_wheelhouse(
             shutil.copy2(user_file, artifacts_path / user_file.name)
             continue
         direct_raw = records_map.get(pkg, {}).get("direct_url")
-        if isinstance(direct_raw, str) and direct_raw.strip():
+        if direct_raw is not None:
             try:
                 direct_doc = json.loads(direct_raw)
-            except json.JSONDecodeError:
+            except (TypeError, json.JSONDecodeError):
                 direct_doc = None
             url = direct_doc.get("url") if isinstance(direct_doc, dict) else None
-            if isinstance(url, str) and url.startswith(("https://", "http://")):
-                direct_urls.append(url)
-                expected_direct_sha = _direct_url_archive_sha256(direct_doc)
-                if expected_direct_sha:
-                    direct_expected_hashes[pkg] = expected_direct_sha
-                continue
+            if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+                shutil.rmtree(root, ignore_errors=True)
+                raise BackupError(
+                    f"direct_url.json has no supported archive URL for {pkg}; supply --backup-wheelhouse <dir>"
+                )
+            expected_direct_sha = _direct_url_archive_sha256(direct_doc)
+            if not expected_direct_sha or not re.fullmatch(r"[0-9a-f]{64}", expected_direct_sha):
+                shutil.rmtree(root, ignore_errors=True)
+                raise BackupError(
+                    f"direct_url.json has no valid SHA-256 for {pkg}; supply --backup-wheelhouse <dir>"
+                )
+            direct_urls.append(url)
+            direct_expected_hashes[pkg] = expected_direct_sha
+            continue
         remaining_specs.append(f"{pkg}=={ver}")
 
     if remaining_specs or direct_urls:

@@ -623,6 +623,30 @@ class InstallPlanTests(unittest.TestCase):
                     installed_records={"torch": {"version": "2.14.0", "record_sha256": None, "direct_url": direct_json}},
                 )
 
+    def test_backup_requires_verifiable_direct_origin_before_download(self):
+        from rocm_stack_manager.core.backup import BackupError, stage_backup_wheelhouse
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = self._target(root)
+            backup = self._core_backup(root)
+            with patch("rocm_stack_manager.core.backup.subprocess.run") as download:
+                for url, message in (
+                    ("https://example.test/torch-2.12.0.whl", "no valid SHA-256"),
+                    ("file:///external/torch-2.12.0.whl", "no supported archive URL"),
+                ):
+                    with self.subTest(url=url), self.assertRaisesRegex(BackupError, message):
+                        stage_backup_wheelhouse(
+                            target, backup, runner=download, installed_records={
+                                "torch": {"direct_url": json.dumps({"url": url, "archive_info": {}})},
+                            },
+                        )
+                with self.assertRaisesRegex(BackupError, "no supported archive URL"):
+                    stage_backup_wheelhouse(
+                        target, backup, runner=download, installed_records={"torch": {"direct_url": "  "}}
+                    )
+                download.assert_not_called()
+
     def test_ownership_revalidation_revokes_same_version_external_reinstall(self):
         from rocm_stack_manager.core.install import revalidate_owned_document, write_ownership_document
 
