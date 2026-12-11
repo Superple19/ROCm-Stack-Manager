@@ -154,6 +154,117 @@ class CatalogV2Tests(unittest.TestCase):
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0]["candidate_kind"], "installable")
 
+    def test_staging_rejects_version_drift_against_resolver_report(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from rocm_stack_manager.core.detection import detect_target
+        from rocm_stack_manager.core.staging import StagingError, stage_candidate
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "ComfyUI").mkdir()
+            (root / "ComfyUI" / "main.py").write_text("", encoding="utf-8")
+            py = root / "python_env" / "python.exe"
+            py.parent.mkdir()
+            py.write_text("", encoding="utf-8")
+            target = detect_target(root)
+            candidate = {
+                "id": "therock:windows:stable:torch:2.15.0+rocm10.2.0:gfx1100",
+                "package_specs": ["torch[device-gfx1100]==2.15.0+rocm10.2.0"],
+                "index_url": "https://stable.repo.amd.com/rocm/whl-next/",
+            }
+
+            def fake_download(cmd, **_kwargs):
+                dest = Path(cmd[cmd.index("--dest") + 1])
+                (dest / "torch-2.14.0+rocm10.2.0-cp312-cp312-win_amd64.whl").write_bytes(b"wheel")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with self.assertRaisesRegex(StagingError, "drifted from resolver result"):
+                stage_candidate(
+                    target,
+                    candidate,
+                    runner=fake_download,
+                    expected_packages={"torch": "2.15.0+rocm10.2.0"},
+                )
+
+    def test_v2_bundle_loads_bundled_comfyui_profile_and_verifies_contract_v2(self):
+        import hashlib
+        import json
+        import tempfile
+        import zipfile
+        from pathlib import Path
+        from rocm_stack_manager.core.catalog import ensure_catalog, inspect_catalog_state, load_catalog
+
+        def _bytes(obj):
+            return (json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+        v2 = _v2_catalog()
+        obs_bytes = _bytes(v2["_package_observations"])
+        matrix_bytes = _bytes({"schema_version": 2, "generated_at": "2026-12-11T17:01:44Z", "sources": {}, "targets": []})
+        doc_bytes = _bytes({"schema_version": 2, "last_observed_at": "2026-12-11T17:01:44Z", "sources": {}, "products": [], "platforms": {"windows": {"release_support": [], "therock_status": []}, "linux": {"release_support": [], "therock_status": []}}, "framework_compatibility": []})
+        vh_bytes = _bytes({"schema_version": 2, "generated_at": "2026-12-11T17:01:44Z", "sources": {}, "releases": [], "therock_gpu_support": []})
+        ext_bytes = _bytes({"schema_version": 1, "generated_at": "2026-12-11T17:01:44Z", "sources": {}, "extensions": []})
+        schema_bytes = _bytes({"properties": {"contract_version": {"const": 2}}})
+
+        def _entry(aid, path, schema, sv, data):
+            return {"id": aid, "path": path, "schema": schema, "schema_version": sv, "sha256": hashlib.sha256(data).hexdigest()}
+
+        catalog_doc = {
+            "schema_version": 2,
+            "generated_at": "2026-12-11T17:01:44Z",
+            "dimensions": {"distribution_families": ["therock"], "platforms": ["windows"], "channels": ["stable"]},
+            "artifacts": [
+                _entry("package_observations", "data/v2/package-observations.json", "schemas/package-observations.schema.json", 1, obs_bytes),
+                _entry("compatibility_matrix", "data/v2/matrix.json", "schemas/compatibility-matrix-v2.schema.json", 2, matrix_bytes),
+                _entry("documentation", "data/v2/documentation.json", "schemas/documentation-snapshot-v2.schema.json", 2, doc_bytes),
+                _entry("version_history", "data/v2/version-history.json", "schemas/version-history-v2.schema.json", 2, vh_bytes),
+                _entry("extension_catalog", "data/extensions/catalog.json", "schemas/extension-catalog.schema.json", 1, ext_bytes),
+            ],
+        }
+        cat_bytes = _bytes(catalog_doc)
+        files = {
+            "data/v2/catalog.json": cat_bytes,
+            "data/v2/package-observations.json": obs_bytes,
+            "data/v2/matrix.json": matrix_bytes,
+            "data/v2/documentation.json": doc_bytes,
+            "data/v2/version-history.json": vh_bytes,
+            "data/extensions/catalog.json": ext_bytes,
+            "schemas/catalog-bundle-v2.schema.json": schema_bytes,
+        }
+        manifest = {
+            "bundle_version": "2026.12.11",
+            "contract_version": 2,
+            "matrix_commit": "a" * 40,
+            "generated_at": "2026-12-11T17:01:44Z",
+            "manager_compatibility": {"min": "0.2.0"},
+            "artifacts": [
+                {"id": "catalog", "path": "data/v2/catalog.json", "schema_version": 2, "sha256": hashlib.sha256(cat_bytes).hexdigest()},
+                {"id": "package_observations", "path": "data/v2/package-observations.json", "schema_version": 1, "sha256": hashlib.sha256(obs_bytes).hexdigest()},
+                {"id": "compatibility_matrix", "path": "data/v2/matrix.json", "schema_version": 2, "sha256": hashlib.sha256(matrix_bytes).hexdigest()},
+                {"id": "documentation", "path": "data/v2/documentation.json", "schema_version": 2, "sha256": hashlib.sha256(doc_bytes).hexdigest()},
+                {"id": "version_history", "path": "data/v2/version-history.json", "schema_version": 2, "sha256": hashlib.sha256(vh_bytes).hexdigest()},
+                {"id": "extension_catalog", "path": "data/extensions/catalog.json", "schema_version": 1, "sha256": hashlib.sha256(ext_bytes).hexdigest()},
+                {"id": "schema:catalog-bundle-v2", "path": "schemas/catalog-bundle-v2.schema.json", "schema_version": 1, "sha256": hashlib.sha256(schema_bytes).hexdigest()},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            zip_path = root / "bundle-v2.zip"
+            with zipfile.ZipFile(zip_path, "w") as archive:
+                archive.writestr("manifest.json", _bytes(manifest))
+                for rel, data in files.items():
+                    archive.writestr(rel, data)
+            resolved_cat = ensure_catalog(bundle_path=zip_path, cache_dir=root / "cache")
+            loaded = load_catalog(resolved_cat)
+            state = inspect_catalog_state(resolved_cat, loaded, source=str(zip_path))
+
+        self.assertEqual(loaded["_comfyui_profile_path"], "bundled:comfyui/profile.json")
+        self.assertEqual(state.artifact_count, 5)
+        cands = iter_candidates(loaded, platform="windows", gfx="gfx1100", channel="stable", python_tag="cp312")
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(cands[0]["candidate_kind"], "installable")
+
 
 if __name__ == "__main__":
     unittest.main()
