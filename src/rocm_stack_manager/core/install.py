@@ -239,6 +239,7 @@ def apply_install(
         "--no-input",
         *staged.install_command,
     )
+    pre_owned = read_owned_packages(target)
     stale_packages = _stale_managed_packages(target, candidate, staged)
     output_prefix = ""
     if stale_packages:
@@ -286,6 +287,11 @@ def apply_install(
             timeout=timeout,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
+        rollback_note = ""
+        if stale_packages:
+            rollback = apply_restore(target, backup, timeout=timeout)
+            write_owned_packages(target, pre_owned, candidate_id=f"rollback:{backup.path.name}")
+            rollback_note = f"\nAutomatic rollback status: returncode={rollback.returncode}\n"
         return InstallResult(
             plan=plan,
             applied=True,
@@ -293,7 +299,7 @@ def apply_install(
             backup_path=str(backup.path),
             staging_path=str(staged.root),
             staged_command=staged_command,
-            output=output_prefix + f"{type(error).__name__}: {error}",
+            output=output_prefix + f"{type(error).__name__}: {error}" + rollback_note,
         )
     output = output_prefix + (completed.stdout or "") + (completed.stderr or "")
     if completed.returncode == 0:
@@ -302,6 +308,10 @@ def apply_install(
             candidate_managed_packages(candidate) | _staged_managed_packages(staged),
             candidate_id=candidate.get("id"),
         )
+    elif stale_packages:
+        rollback = apply_restore(target, backup, timeout=timeout)
+        write_owned_packages(target, pre_owned, candidate_id=f"rollback:{backup.path.name}")
+        output += f"\nAutomatic rollback status: returncode={rollback.returncode}\n{rollback.output}"
     return InstallResult(
         plan=plan,
         applied=True,

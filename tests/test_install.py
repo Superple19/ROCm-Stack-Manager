@@ -396,3 +396,45 @@ class InstallPlanTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertEqual(owned_after, {"rocm", "torch", "rocm-bootstrap"})
+
+    def test_apply_failure_after_stale_uninstall_triggers_automatic_rollback(self):
+        from rocm_stack_manager.core.install import read_owned_packages, write_owned_packages
+
+        candidate = {
+            "id": "therock:windows:stable:torch:2.15.0+rocm10.2.0:gfx1100",
+            "artifact_available": True,
+            "python_compatibility": "compatible",
+            "package_specs": ["torch[device-gfx1100]==2.15.0+rocm10.2.0"],
+            "index_url": "https://stable.repo.amd.com/rocm/whl-next/",
+        }
+        resolver_ok = type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        uninstall_ok = type("Completed", (), {"returncode": 0, "stdout": "uninstalled", "stderr": ""})()
+        install_fail = type("Completed", (), {"returncode": 1, "stdout": "", "stderr": "install boom"})()
+        restore_ok = type("Completed", (), {"returncode": 0, "stdout": "restored", "stderr": ""})()
+        inventory = type(
+            "Inv",
+            (),
+            {"status": "detected", "packages": ({"name": "rocm-bootstrap", "version": "0.3.0"},)},
+        )()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = self._target(root)
+            backup = self._core_backup(root)
+            write_owned_packages(target, ("rocm-bootstrap",))
+            with patch("rocm_stack_manager.core.install.collect_inventory", return_value=inventory):
+                with patch("rocm_stack_manager.core.install.stage_candidate", return_value=self._staged(root)):
+                    with patch("rocm_stack_manager.core.install.stage_backup_wheelhouse", return_value=self._archive_stub(root)):
+                        with patch("rocm_stack_manager.core.install.attach_wheelhouse", return_value=backup):
+                            with patch(
+                                "rocm_stack_manager.core.install.subprocess.run",
+                                side_effect=[resolver_ok, uninstall_ok, install_fail, restore_ok],
+                            ) as run:
+                                result = apply_install(target, candidate, backup)
+            owned_after = read_owned_packages(target)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(run.call_args_list), 4)
+        self.assertEqual(run.call_args_list[1].args[0][3], "uninstall")
+        self.assertIn("--force-reinstall", run.call_args_list[3].args[0])
+        self.assertIn("Automatic rollback status: returncode=0", result.output)
+        self.assertEqual(owned_after, {"rocm-bootstrap"})
