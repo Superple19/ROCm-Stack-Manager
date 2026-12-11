@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from packaging.version import InvalidVersion, Version
+
 
 class ProfileError(ValueError):
     """Raised when an application profile cannot be loaded."""
@@ -28,35 +30,62 @@ def _constraints(profile):
     return {constraint.get("id"): constraint for constraint in profile.get("constraints", ())}
 
 
+def _parse_series(value):
+    try:
+        return Version(str(value))
+    except InvalidVersion:
+        return None
+
+
 def evaluate_candidate(candidate, profile):
     """Evaluate documented profile scope without claiming runtime success."""
 
     if not profile:
         return "unknown", (), None
     constraints = _constraints(profile)
-    warnings = []
+    incompatible_warnings = []
+    unverified_warnings = []
 
     supported_platforms = constraints.get("supported-platform", {}).get("value")
     if isinstance(supported_platforms, list) and candidate.get("platform") not in supported_platforms:
-        warnings.append(f"platform {candidate.get('platform')} is outside the ComfyUI profile")
+        incompatible_warnings.append(f"platform {candidate.get('platform')} is outside the ComfyUI profile")
 
     channel_value = constraints.get("rocm-channel", {}).get("value", {})
     allowed_channels = channel_value.get("allowed") if isinstance(channel_value, dict) else None
     if isinstance(allowed_channels, list) and candidate.get("channel") not in allowed_channels:
-        warnings.append(f"channel {candidate.get('channel')} is outside the ComfyUI profile")
+        incompatible_warnings.append(f"channel {candidate.get('channel')} is outside the ComfyUI profile")
 
     package_value = constraints.get("rocm-package-candidate", {}).get("value", {})
     if isinstance(package_value, dict):
         families = package_value.get("distribution_families")
         if isinstance(families, list) and candidate.get("distribution_family") not in families:
-            warnings.append(f"distribution family {candidate.get('distribution_family')} is outside the ComfyUI profile")
+            incompatible_warnings.append(f"distribution family {candidate.get('distribution_family')} is outside the ComfyUI profile")
 
     torch_value = constraints.get("torch-rocm", {}).get("value", {})
-    allowed_series = torch_value.get("torch_series") if isinstance(torch_value, dict) else None
     torch_version = str(candidate.get("torch_version") or "")
-    torch_series = torch_version.split("+", 1)[0].split(".")
-    torch_series = ".".join(torch_series[:2]) if len(torch_series) >= 2 else ""
-    if isinstance(allowed_series, list) and torch_series and torch_series not in allowed_series:
-        warnings.append(f"Torch series {torch_series} is outside the documented ComfyUI profile")
+    torch_parts = torch_version.split("+", 1)[0].split(".")
+    torch_series = ".".join(torch_parts[:2]) if len(torch_parts) >= 2 else ""
+    if isinstance(torch_value, dict) and torch_series:
+        min_series = torch_value.get("min_torch_series")
+        documented_series = torch_value.get("documented_torch_series")
+        allowed_series = torch_value.get("torch_series")
+        parsed_torch = _parse_series(torch_series)
+        parsed_min = _parse_series(min_series) if min_series else None
+        if parsed_torch is not None and parsed_min is not None and parsed_torch < parsed_min:
+            incompatible_warnings.append(
+                f"Torch series {torch_series} is below the minimum ComfyUI profile baseline ({min_series})"
+            )
+        elif isinstance(documented_series, list) and torch_series not in documented_series:
+            unverified_warnings.append(
+                f"Torch series {torch_series} is unverified against the documented ComfyUI baseline"
+            )
+        elif isinstance(allowed_series, list) and torch_series not in allowed_series:
+            incompatible_warnings.append(f"Torch series {torch_series} is outside the documented ComfyUI profile")
 
-    return ("out_of_profile" if warnings else "documented"), tuple(warnings), profile.get("id")
+    if incompatible_warnings:
+        status = "out_of_profile"
+    elif unverified_warnings:
+        status = "unverified"
+    else:
+        status = "documented"
+    return status, tuple(incompatible_warnings + unverified_warnings), profile.get("id")

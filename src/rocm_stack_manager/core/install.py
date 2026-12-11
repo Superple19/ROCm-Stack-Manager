@@ -56,8 +56,9 @@ def _package_name_from_requirement(requirement):
     if "://" in value:
         value = urlparse(value).path.rsplit("/", 1)[-1]
     value = re.sub(r"\.(?:whl|tar\.gz|zip)$", "", value, flags=re.IGNORECASE)
-    match = re.match(r"^(.+?)-\d", value)
-    return _normalize_package_name(match.group(1) if match else value.split("==", 1)[0])
+    base = value.split("==", 1)[0].split("[", 1)[0]
+    match = re.match(r"^(.+?)-\d", base)
+    return _normalize_package_name(match.group(1) if match else base)
 
 
 def _candidate_managed_packages(candidate):

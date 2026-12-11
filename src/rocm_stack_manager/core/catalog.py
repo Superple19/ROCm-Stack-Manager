@@ -593,22 +593,16 @@ def _candidate_from_channel(target, platform, channel, details, catalog, python_
     source_id = details.get("source_id")
     source = (catalog.get("sources") or {}).get(source_id, {})
     package_specs = []
-    for package_name, version in (
-        ("rocm", rocm_version),
-        ("torch", torch_version),
-        ("torchvision", torchvision_version),
-        ("torchaudio", torchaudio_version),
-    ):
-        if version:
-            package_specs.append(f"{package_name}=={version}")
-    if target["gfx"] and rocm_version and torch_version and torchvision_version:
-        package_specs.extend(
-            (
-                f"rocm-sdk-device-{target['gfx']}=={rocm_version}",
-                f"amd-torch-device-{target['gfx']}=={torch_version}",
-                f"amd-torchvision-device-{target['gfx']}=={torchvision_version}",
-            )
-        )
+    if target["gfx"] and torch_version:
+        package_specs.append(f"torch[device-{target['gfx']}]=={torch_version}")
+    elif torch_version:
+        package_specs.append(f"torch=={torch_version}")
+    if target["gfx"] and torchvision_version:
+        package_specs.append(f"torchvision[device-{target['gfx']}]=={torchvision_version}")
+    elif torchvision_version:
+        package_specs.append(f"torchvision=={torchvision_version}")
+    if torchaudio_version:
+        package_specs.append(f"torchaudio=={torchaudio_version}")
     expected_versions = {
         "rocm": rocm_version,
         "rocm-sdk-core": rocm_version,
@@ -709,15 +703,11 @@ def _historical_candidate(candidate, gfx, python_tag, catalog):
         torchaudio_version = candidate.get("torchaudio_version")
         source = (catalog.get("sources") or {}).get(candidate.get("source_id"), {})
         index_url = source.get("url")
-        if all((rocm_version, torch_version, torchvision_version, torchaudio_version, gfx)):
+        if all((torch_version, torchvision_version, torchaudio_version, gfx)):
             package_specs = [
-                f"rocm=={rocm_version}",
-                f"torch=={torch_version}",
-                f"torchvision=={torchvision_version}",
+                f"torch[device-{gfx}]=={torch_version}",
+                f"torchvision[device-{gfx}]=={torchvision_version}",
                 f"torchaudio=={torchaudio_version}",
-                f"rocm-sdk-device-{gfx}=={rocm_version}",
-                f"amd-torch-device-{gfx}=={torch_version}",
-                f"amd-torchvision-device-{gfx}=={torchvision_version}",
             ]
     install_source_available = bool(
         wheel_urls or (distribution_family == "therock" and package_specs and index_url)
@@ -744,7 +734,7 @@ def _historical_candidate(candidate, gfx, python_tag, catalog):
         "source_id": candidate.get("source_id"),
         "artifact_available": artifact_available,
         "status": "artifact_available" if artifact_available else "artifact_unavailable",
-        "lifecycle": candidate.get("lifecycle", "historical"),
+        "lifecycle": "historical" if distribution_family == "legacy" else candidate.get("lifecycle", "historical"),
         "python_tag": python_tag,
         "python_compatibility": python_compatibility,
         "resolver_status": evidence_status.get("resolver", "not_collected"),
@@ -821,7 +811,14 @@ def iter_candidates(
     candidates = []
 
     def include(candidate):
-        if distribution_family and candidate.get("distribution_family") != distribution_family:
+        if distribution_family:
+            if candidate.get("distribution_family") != distribution_family:
+                return False
+        elif (
+            candidate.get("distribution_family") == "legacy"
+            and lifecycle != "historical"
+            and rocm_version is None
+        ):
             return False
         if lifecycle and candidate.get("lifecycle") != lifecycle:
             return False

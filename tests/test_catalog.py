@@ -293,7 +293,14 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(candidates[0]["candidate_kind"], "installable")
         self.assertEqual(candidates[0]["resolver_status"], "resolver_failed")
         self.assertEqual(candidates[0]["index_url"], "https://repo.example.test/rocm/")
-        self.assertIn("rocm-sdk-device-gfx1201==7.14.0", candidates[0]["package_specs"])
+        self.assertEqual(
+            candidates[0]["package_specs"],
+            [
+                "torch[device-gfx1201]==2.12.0+rocm7.14.0",
+                "torchvision[device-gfx1201]==0.27.0+rocm7.14.0",
+                "torchaudio==2.12.0+rocm7.14.0",
+            ],
+        )
 
     def test_candidate_identity_includes_torchvision(self):
         first_catalog = _matrix()
@@ -345,17 +352,58 @@ class CatalogTests(unittest.TestCase):
             }
         ]
 
-        candidates = iter_candidates(
+        default_candidates = iter_candidates(
             catalog,
             platform="windows",
             gfx="gfx1201",
             python_tag="cp312",
         )
-
         self.assertEqual(
-            {candidate["distribution_family"] for candidate in candidates},
-            {"legacy", "therock"},
+            {candidate["distribution_family"] for candidate in default_candidates},
+            {"therock"},
         )
+
+        legacy_candidates = iter_candidates(
+            catalog,
+            platform="windows",
+            gfx="gfx1201",
+            python_tag="cp312",
+            distribution_family="legacy",
+        )
+        self.assertEqual(len(legacy_candidates), 1)
+        self.assertEqual(legacy_candidates[0]["lifecycle"], "historical")
+
+    def test_profile_distinguishes_unverified_from_incompatible(self):
+        from rocm_stack_manager.core.profile import evaluate_candidate
+
+        profile = {
+            "id": "comfyui",
+            "profile_kind": "application",
+            "constraints": [
+                {"id": "supported-platform", "value": ["windows", "linux"]},
+                {"id": "rocm-channel", "value": {"allowed": ["stable", "nightly"]}},
+                {"id": "rocm-package-candidate", "value": {"distribution_families": ["therock"]}},
+                {
+                    "id": "torch-rocm",
+                    "value": {"min_torch_series": "2.10", "documented_torch_series": ["2.13"]},
+                },
+            ],
+        }
+        base = {
+            "platform": "windows",
+            "channel": "stable",
+            "distribution_family": "therock",
+        }
+        status_doc, warnings_doc, _ = evaluate_candidate({**base, "torch_version": "2.13.0+rocm10.0.0"}, profile)
+        status_unv, warnings_unv, _ = evaluate_candidate({**base, "torch_version": "2.15.0+rocm10.2.0"}, profile)
+        status_old, warnings_old, _ = evaluate_candidate({**base, "torch_version": "2.9.1+rocm7.2.1"}, profile)
+
+        self.assertEqual(status_doc, "documented")
+        self.assertEqual(warnings_doc, ())
+        self.assertEqual(status_unv, "unverified")
+        self.assertTrue(any("unverified" in w for w in warnings_unv))
+        self.assertEqual(status_old, "out_of_profile")
+        self.assertTrue(any("below the minimum" in w for w in warnings_old))
 
     def test_matching_history_suppresses_synthetic_duplicate(self):
         candidates = iter_candidates(
