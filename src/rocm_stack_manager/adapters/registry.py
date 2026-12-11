@@ -1,12 +1,12 @@
 """Registry for application-specific ROCm adapters."""
 
+from typing import Any
+
 from .comfyui.adapter import ComfyUIAdapter
-from .ollama.adapter import OllamaAdapter
 
 
-_ADAPTERS = {
+_ADAPTERS: dict[str, type[Any]] = {
     "comfyui": ComfyUIAdapter,
-    "ollama": OllamaAdapter,
 }
 
 
@@ -16,7 +16,7 @@ def available_adapters():
     return tuple(sorted(_ADAPTERS))
 
 
-def get_adapter(name):
+def get_adapter(name) -> Any:
     """Create an adapter by identifier."""
 
     try:

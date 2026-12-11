@@ -29,7 +29,6 @@ from rocm_stack_manager.core.install import (
     build_restore_plan,
 )
 from rocm_stack_manager.cli import parse_args
-from rocm_stack_manager.ui.services import ManagerService
 
 
 class BackupAndApplyTests(unittest.TestCase):
@@ -420,7 +419,7 @@ class BackupAndApplyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "target").mkdir()
-            target = self._target(root / "target")
+            self._target(root / "target")
             backup_path = root / "extensions.json"
             backup_path.write_text(
                 json.dumps({
@@ -430,10 +429,8 @@ class BackupAndApplyTests(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            service = ManagerService()
-            service.target = target
             with self.assertRaises(BackupError):
-                service.restore_extensions(backup_path)
+                load_extension_backup(backup_path)
             self.assertFalse((root / "extensions.txt").exists())
 
     def test_load_backup_resolves_relative_requirements_path(self):

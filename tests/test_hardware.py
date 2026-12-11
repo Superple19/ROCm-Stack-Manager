@@ -70,15 +70,11 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(observation.status, "not_detected")
         self.assertIn("not found", observation.error)
 
-    def test_service_prefers_runtime_devices_over_tool_probe(self):
-        from rocm_stack_manager.ui.services import ManagerService
-        from rocm_stack_manager.core.detection import TargetLayout
+    def test_runtime_devices_build_application_runtime_observation(self):
+        from rocm_stack_manager.core.hardware import hardware_from_devices
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            target = TargetLayout(root, root, None, (), "source")
-            service = ManagerService()
-            service.target = target
             runtime = RuntimeObservation(
                 target_root=root,
                 python_executable=None,
@@ -87,26 +83,25 @@ class HardwareTests(unittest.TestCase):
                 hardware_status="detected",
                 devices=({"gfx": "gfx1201"},),
             )
-            with patch("rocm_stack_manager.ui.services.probe_hardware") as fallback:
-                observation = service.hardware(runtime)
+            observation = hardware_from_devices(
+                runtime.devices,
+                host_platform=runtime.host_platform,
+                source="application-runtime",
+                scope="target",
+            )
 
-        fallback.assert_not_called()
         self.assertEqual(observation.source, "application-runtime")
         self.assertEqual(observation.gfx_targets, ("gfx1201",))
 
-    def test_service_can_probe_host_without_target(self):
-        from rocm_stack_manager.ui.services import ManagerService
+    def test_probe_hardware_supports_host_scope_without_target(self):
+        from rocm_stack_manager.core.hardware import probe_hardware
 
-        expected = HardwareObservation(
-            scope="host",
-            host_platform="windows",
-            status="detected",
-            gfx_targets=("gfx1201",),
-        )
-        with patch("rocm_stack_manager.ui.services.probe_hardware", return_value=expected):
-            observation = ManagerService().host_hardware()
+        with patch("rocm_stack_manager.core.hardware._host_platform", return_value="windows"):
+            with patch("rocm_stack_manager.core.hardware._tool_candidates", return_value=()):
+                observation = probe_hardware(None)
 
-        self.assertIs(observation, expected)
+        self.assertEqual(observation.scope, "host")
+        self.assertEqual(observation.host_platform, "windows")
 
     def test_hardware_observation_serializes_scope_and_source(self):
         observation = HardwareObservation(

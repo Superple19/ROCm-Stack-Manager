@@ -10,7 +10,6 @@ requires-python = ">=3.10"
 dependencies = ["packaging>=24"]
 
 [project.optional-dependencies]
-ui = ["PySide6>=6.11.1,<7"]
 dev = [
   "deptry>=0.23",
   "prek>=0.5.2,<0.6",
@@ -43,7 +42,6 @@ required-version = ">=0.12.10,<0.13"
 
 [project.scripts]
 rocm-stack-manager = "rocm_stack_manager.cli:main"
-rocm-stack-manager-gui = "rocm_stack_manager.ui.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
