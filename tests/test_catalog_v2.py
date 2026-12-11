@@ -18,7 +18,18 @@ def _v2_catalog(*, device_version="2.15.0+rocm10.2.0", device_availability="avai
                 {"id": "supported-platform", "value": ["windows", "linux"]},
                 {"id": "rocm-channel", "value": {"allowed": ["stable", "nightly"]}},
                 {"id": "rocm-package-candidate", "value": {"distribution_families": ["therock"]}},
-                {"id": "torch-rocm", "value": {"min_torch_series": "2.10", "documented_torch_series": ["2.13"]}},
+                {
+                    "id": "torch-rocm",
+                    "value": {
+                        "min_torch_series": "2.10",
+                        "documented_torch_series": ["2.13"],
+                        "package_spec_templates": [
+                            "torch[device-{gfx}]=={torch_version}",
+                            "torchvision[device-{gfx}]",
+                            "torchaudio",
+                        ],
+                    },
+                },
             ],
         },
         "_package_observations": {

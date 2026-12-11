@@ -70,7 +70,7 @@ def build_extension_resolver_command(target, candidate, extension):
         "--disable-pip-version-check",
     ]
     if candidate.get("index_url") and not candidate.get("wheel_urls"):
-        command.extend(("--extra-index-url", candidate["index_url"]))
+        command.extend(("--index-url", candidate["index_url"]))
     command.extend(requirements)
     return tuple(command)
 

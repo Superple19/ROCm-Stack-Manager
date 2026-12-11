@@ -75,6 +75,23 @@ def _parse_series(value):
         return None
 
 
+def build_profile_package_specs(profile, *, gfx, torch_version):
+    """Build core package specifications declared by the application profile."""
+
+    if not (gfx and torch_version):
+        return []
+    constraints = _constraints(profile) if isinstance(profile, dict) else {}
+    torch_value = constraints.get("torch-rocm", {}).get("value", {})
+    templates = torch_value.get("package_spec_templates") if isinstance(torch_value, dict) else None
+    if isinstance(templates, list) and templates:
+        return [
+            str(template).format(gfx=gfx, torch_version=torch_version)
+            for template in templates
+            if isinstance(template, str) and template.strip()
+        ]
+    return [f"torch[device-{gfx}]=={torch_version}"]
+
+
 def evaluate_candidate(candidate, profile):
     """Evaluate documented profile scope without claiming runtime success."""
 

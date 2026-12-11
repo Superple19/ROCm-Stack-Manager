@@ -9,7 +9,7 @@ import subprocess
 from .platforms import host_platform as _host_platform
 
 
-_GFX_RE = re.compile(r"(?i)\b(gfx[0-9a-f]+)\b")
+_GFX_RE = re.compile(r"(?i)\b(gfx[0-9a-z]+(?:-[0-9a-z]+)?)\b")
 _DRIVER_RE = re.compile(r"(?im)^\s*(?:driver|driver version|version)\s*[:=]\s*(\S+)")
 _TOOL_NAMES = ("amd-smi", "hipInfo", "hipinfo", "rocminfo")
 

@@ -35,8 +35,13 @@
       "value": {
         "min_torch_series": "2.10",
         "documented_torch_series": ["2.13"],
-        "selected_from": "history.candidates",
-        "version_must_match_rocm_candidate": true
+        "selected_from": "package_observations.packages",
+        "version_must_match_rocm_candidate": true,
+        "package_spec_templates": [
+          "torch[device-{gfx}]=={torch_version}",
+          "torchvision[device-{gfx}]",
+          "torchaudio"
+        ]
       },
       "claim_status": "documented",
       "evidence_refs": ["source:packages-stable", "source:packages-nightly", "source:packages-stable-linux"]
@@ -115,7 +120,7 @@
       },
       "conditions": {
         "platform": ["windows", "linux"],
-        "distribution_family": ["therock", "legacy"]
+        "distribution_family": ["therock"]
       },
       "claim_status": "unverified",
       "evidence_refs": []

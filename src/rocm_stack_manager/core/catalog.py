@@ -17,6 +17,7 @@ from urllib.parse import unquote
 from .. import __version__
 from .profile import (
     ProfileError,
+    build_profile_package_specs,
     evaluate_candidate,
     load_bundled_comfyui_extension_profiles,
     load_bundled_comfyui_profile,
@@ -890,11 +891,11 @@ def _v2_observation_candidates(
         index_url = source.get("url")
         artifact_available = availability == "available" and bool(available_artifacts) and device_observed
         package_specs = (
-            [
-                f"torch[device-{gfx}]=={torch_version}",
-                f"torchvision[device-{gfx}]",
-                "torchaudio",
-            ]
+            build_profile_package_specs(
+                catalog.get("_comfyui_profile"),
+                gfx=gfx,
+                torch_version=torch_version,
+            )
             if torch_version and gfx and index_url and record_kind == "active"
             else []
         )
