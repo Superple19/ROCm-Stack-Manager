@@ -193,9 +193,9 @@ wheelhouse, records the current environment, and downloads a separate
 hash-verified wheelhouse for that pre-change environment. No uninstall or
 install runs unless the pre-change archive is complete and its normalized
 package versions match the recorded requirements.
-A normal apply always runs a fresh target-bound resolver and proceeds only when
-that exact preflight succeeds. `--allow-unverified` is an explicit bypass of
-that fresh resolver gate; it does not promote catalog evidence.
+All applies require a successful target-bound resolver preflight and an exact
+URL, filename, version, and SHA-256 for every resolved artifact.
+`--allow-unverified` can relax the plan's evidence policy.
 During an apply, stale managed ROCm and PyTorch packages are removed before
 the selected candidate is installed; unrelated application extensions remain.
 Plans warn when the selected package set does not include `torchaudio`; this is

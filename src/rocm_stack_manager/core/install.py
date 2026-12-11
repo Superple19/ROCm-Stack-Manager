@@ -303,30 +303,29 @@ def apply_install(
         )
     else:
         validate_plan_binding(plan, target, candidate, **binding)
-    if not allow_unverified:
-        if resolver_result is None:
-            resolver_result = run_resolver(
-                target,
-                candidate,
-                catalog_hash=binding.get("catalog_hash"),
-                adapter_id=binding.get("adapter_id"),
-                target_gfx=binding.get("target_gfx"),
-                runner=resolver_runner or subprocess.run,
-                timeout=min(timeout, 900),
-            )
-        if not resolver_matches_target(
-            resolver_result,
+    if resolver_result is None:
+        resolver_result = run_resolver(
             target,
             candidate,
             catalog_hash=binding.get("catalog_hash"),
             adapter_id=binding.get("adapter_id"),
             target_gfx=binding.get("target_gfx"),
-        ):
-            status = getattr(resolver_result, "status", "not_collected")
-            raise InstallationError(f"fresh target-bound resolver preflight required; status={status}")
+            runner=resolver_runner or subprocess.run,
+            timeout=min(timeout, 900),
+        )
+    if not resolver_matches_target(
+        resolver_result,
+        target,
+        candidate,
+        catalog_hash=binding.get("catalog_hash"),
+        adapter_id=binding.get("adapter_id"),
+        target_gfx=binding.get("target_gfx"),
+    ):
+        status = getattr(resolver_result, "status", "not_collected")
+        raise InstallationError(f"fresh target-bound resolver preflight required; status={status}")
     try:
-        expected_packages = getattr(resolver_result, "resolved_packages", None) or None
-        expected_artifacts = getattr(resolver_result, "resolved_artifacts", None) or None
+        expected_packages = resolver_result.resolved_packages
+        expected_artifacts = resolver_result.resolved_artifacts or {}
         staged = stage_candidate(
             target,
             candidate,

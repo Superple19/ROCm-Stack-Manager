@@ -13,6 +13,7 @@ Verifies all Manager Acceptance Criteria against a canonical Matrix Contract v2 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -276,7 +277,20 @@ def run_external_origin_and_ownership_gates(work_root: Path, base_python: Path) 
         "package_specs": ["torch==2.15.0"],
         "index_url": "https://stable.repo.amd.com/rocm/whl-next/",
     }
-    res_fail = apply_install(target_rb, c_fail, allow_unverified=True, staging_runner=fake_stage, timeout=300)
+    def fake_resolver(command, **_kwargs):
+        report = Path(command[command.index("--report") + 1])
+        report.write_text(json.dumps({"install": [{
+            "metadata": {"name": "torch", "version": "2.15.0"},
+            "download_info": {
+                "url": f"https://example.invalid/{broken_whl.name}",
+                "archive_info": {"hashes": {"sha256": hashlib.sha256(broken_whl.read_bytes()).hexdigest()}},
+            },
+        }]}), encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    res_fail = apply_install(
+        target_rb, c_fail, resolver_runner=fake_resolver, staging_runner=fake_stage, timeout=300
+    )
     assert res_fail.returncode != 0
     assert "Removed stale packages: rocm-bootstrap" in res_fail.output
     assert "Automatic rollback status: returncode=0" in res_fail.output

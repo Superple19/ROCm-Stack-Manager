@@ -303,7 +303,9 @@ class BackupAndApplyTests(unittest.TestCase):
                                 target,
                                 candidate,
                                 backup,
-                                allow_unverified=True,
+                                resolver_runner=lambda *args, **kwargs: SimpleNamespace(
+                                    returncode=0, stdout="", stderr=""
+                                ),
                             )
 
             run.assert_not_called()

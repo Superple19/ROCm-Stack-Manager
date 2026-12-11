@@ -177,7 +177,10 @@ def parse_args(argv=None):
     _add_catalog_options(install)
     _add_adapter_option(install)
     install.add_argument("--candidate", required=True, help="Exact Matrix candidate ID")
-    install.add_argument("--allow-unverified", action="store_true")
+    install.add_argument(
+        "--allow-unverified", action="store_true",
+        help="Allow an unverified plan. Applying still requires a verified artifact identity.",
+    )
     install.add_argument("--apply", action="store_true", help="Apply after creating a package backup")
     install.add_argument("--backup-dir", type=Path, help="Optional backup directory")
     install.add_argument("--backup-wheelhouse", type=Path, help="Optional local wheelhouse directory for externally installed packages")

@@ -4,10 +4,11 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from packaging.utils import parse_sdist_filename, parse_wheel_filename
 
@@ -84,33 +85,26 @@ def stage_candidate(
 
     if target.python_executable is None:
         raise StagingError("target Python executable was not found")
-    if expected_artifacts and not expected_packages:
-        expected_packages = {
-            str(name): str(info["version"])
-            for name, info in expected_artifacts.items()
-            if isinstance(info, dict) and info.get("version")
-        }
-    if expected_artifacts and not candidate.get("wheel_urls"):
-        resolved_urls = [
-            str(info["url"])
-            for _name, info in sorted(expected_artifacts.items())
-            if isinstance(info, dict) and isinstance(info.get("url"), str) and info["url"].startswith(("https://", "http://"))
-        ]
-        if len(resolved_urls) == len(expected_artifacts):
-            sources: tuple[str, ...] = tuple(resolved_urls)
-            use_direct_resolved_urls = True
-        else:
-            use_direct_resolved_urls = False
-            sources = tuple(
-                f"{name}=={version}" for name, version in sorted((expected_packages or {}).items())
-            )
+    if expected_artifacts is not None:
+        if not expected_artifacts:
+            raise StagingError("resolver report has no artifact identities")
+        for name, info in sorted(expected_artifacts.items()):
+            if not isinstance(info, dict):
+                raise StagingError(f"resolver report has invalid artifact identity for {name}")
+            for field in ("version", "filename", "url", "sha256"):
+                if not isinstance(info.get(field), str) or not info[field]:
+                    raise StagingError(f"resolver report omitted {field.upper()} for {name}")
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", info["sha256"]):
+                raise StagingError(f"resolver report has invalid SHA256 for {name}")
+            url = urlparse(info["url"])
+            if url.scheme not in {"http", "https"} or not url.netloc:
+                raise StagingError(f"resolver report has invalid artifact URL for {name}")
+        sources = tuple(info["url"] for _, info in sorted(expected_artifacts.items()))
+        if expected_packages is None:
+            expected_packages = {name: info["version"] for name, info in expected_artifacts.items()}
     elif expected_packages and not candidate.get("wheel_urls"):
-        use_direct_resolved_urls = False
-        sources = tuple(
-            f"{name}=={version}" for name, version in sorted(expected_packages.items())
-        )
+        sources = tuple(f"{name}=={version}" for name, version in sorted(expected_packages.items()))
     else:
-        use_direct_resolved_urls = False
         source_values = candidate.get("wheel_urls") or candidate.get("package_specs") or ()
         sources = tuple(str(value) for value in source_values)
     if not sources:
@@ -136,9 +130,9 @@ def stage_candidate(
         "--no-input",
         "--disable-pip-version-check",
     ]
-    if candidate.get("index_url") and not candidate.get("wheel_urls") and not use_direct_resolved_urls:
+    if candidate.get("index_url") and not candidate.get("wheel_urls") and expected_artifacts is None:
         command.extend(("--index-url", candidate["index_url"]))
-    if (expected_packages or expected_artifacts) and not candidate.get("wheel_urls"):
+    if expected_artifacts is not None or (expected_packages and not candidate.get("wheel_urls")):
         command.append("--no-deps")
     command.extend(sources)
     try:
@@ -163,7 +157,7 @@ def stage_candidate(
         package, version, metadata = _artifact_identity(path)
         source = None
         for candidate_source in sources:
-            if Path(urlparse(candidate_source).path).name == path.name:
+            if unquote(urlparse(candidate_source).path.rsplit("/", 1)[-1]) == path.name:
                 source = candidate_source
                 break
         files.append(
@@ -198,7 +192,7 @@ def stage_candidate(
             if isinstance(info, dict)
         }
         actual_pkgs = {str(item["package"]).casefold().replace("_", "-") for item in files}
-        if actual_pkgs != set(expected_by_pkg):
+        if actual_pkgs != set(expected_by_pkg) or len(files) != len(expected_by_pkg):
             raise StagingError(
                 f"staged artifact set drifted from resolver result: expected {sorted(expected_by_pkg)}, got {sorted(actual_pkgs)}"
             )
@@ -206,32 +200,24 @@ def stage_candidate(
             pkg_key = str(item["package"]).casefold().replace("_", "-")
             expected_info = expected_by_pkg[pkg_key]
             expected_version = expected_info.get("version")
-            if expected_version and str(item["version"]) != str(expected_version):
+            if str(item["version"]) != expected_version:
                 raise StagingError(
                     f"staged artifact version drifted from resolver result for {pkg_key}: "
                     f"expected {expected_version}, got {item['version']}"
                 )
             expected_filename = expected_info.get("filename")
-            if expected_filename and item["filename"] != expected_filename:
+            if item["filename"] != expected_filename:
                 raise StagingError(
                     f"staged artifact filename drifted from resolver result for {pkg_key}: "
                     f"expected {expected_filename}, got {item['filename']}"
                 )
-            expected_sha256 = expected_info.get("sha256")
-            if expected_sha256:
-                if str(item["sha256"]).lower() != str(expected_sha256).lower():
-                    raise StagingError(
-                        f"staged artifact sha256 drifted from resolver result for {pkg_key}: "
-                        f"expected {expected_sha256}, got {item['sha256']}"
-                    )
-                if item["source"] is None and expected_info.get("url"):
-                    item["source"] = expected_info["url"]
-            elif use_direct_resolved_urls and expected_info.get("url"):
-                if item["source"] is None:
-                    item["source"] = expected_info["url"]
-            elif expected_info.get("url"):
+            if item["source"] != expected_info["url"]:
+                raise StagingError(f"staged artifact URL drifted from resolver result for {pkg_key}")
+            expected_sha256 = expected_info["sha256"]
+            if item["sha256"].lower() != expected_sha256.lower():
                 raise StagingError(
-                    f"resolver report omitted SHA-256 for {pkg_key}; refusing unverified source attribution"
+                    f"staged artifact sha256 drifted from resolver result for {pkg_key}: "
+                    f"expected {expected_sha256}, got {item['sha256']}"
                 )
     requirements_path.write_text(_requirements(files), encoding="utf-8")
     manifest = {

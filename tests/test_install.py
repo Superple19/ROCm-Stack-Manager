@@ -279,6 +279,24 @@ class InstallPlanTests(unittest.TestCase):
             with self.assertRaises(InstallationError):
                 build_install_plan(self._target(Path(directory)), candidate)
 
+    def test_apply_requires_artifact_evidence_even_with_unverified_policy(self):
+        candidate = {
+            "id": "candidate",
+            "artifact_available": True,
+            "python_compatibility": "compatible",
+            "package_specs": ["torch==2.12.0"],
+            "index_url": "https://repo.example/simple/",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            target = self._target(Path(directory))
+            with patch("rocm_stack_manager.core.install.create_backup") as create:
+                with self.assertRaisesRegex(InstallationError, "no artifact identities"):
+                    apply_install(
+                        target, candidate, allow_unverified=True,
+                        resolver_runner=lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
+                    )
+            create.assert_not_called()
+
     def test_apply_removes_stale_managed_packages_before_install(self):
         candidate = {
             "id": "legacy:stable:7.2.1",

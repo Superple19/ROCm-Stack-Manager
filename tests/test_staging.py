@@ -2,6 +2,7 @@ import hashlib
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from rocm_stack_manager.core.staging import StagingError, stage_candidate, validate_staged_candidate
 
@@ -103,6 +104,28 @@ class StagingTests(unittest.TestCase):
                         "torch": {**expected_artifacts["torch"], "filename": "torch-2.12.0-cp311-cp311-win_amd64.whl"}
                     },
                 )
+
+    def test_incomplete_resolver_identity_stops_before_download(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = self._target(Path(directory))
+            candidate = {"id": "candidate", "package_specs": ["torch==2.12.0"]}
+            artifact = {
+                "version": "2.12.0",
+                "url": "https://repo.example/torch-2.12.0-cp312-cp312-win_amd64.whl",
+                "filename": "torch-2.12.0-cp312-cp312-win_amd64.whl",
+                "sha256": "a" * 64,
+            }
+            runner = Mock()
+            for field in artifact:
+                with self.subTest(field=field):
+                    with self.assertRaisesRegex(StagingError, "resolver report omitted"):
+                        stage_candidate(
+                            target, candidate, runner=runner,
+                            expected_artifacts={"torch": {**artifact, field: None}},
+                        )
+            with self.assertRaisesRegex(StagingError, "no artifact identities"):
+                stage_candidate(target, candidate, runner=runner, expected_artifacts={})
+            runner.assert_not_called()
 
 
 if __name__ == "__main__":
