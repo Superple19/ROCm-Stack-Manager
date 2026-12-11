@@ -1,6 +1,9 @@
 """Create and optionally apply safe, target-scoped install plans."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -21,6 +24,7 @@ from .planning import (
     candidate_managed_packages,
     is_managed_package,
     normalize_package_name,
+    package_name_from_requirement,
     validate_plan_binding,
 )
 from .platforms import UnsupportedPlatformError, require_supported_host_platform
@@ -28,15 +32,68 @@ from .resolver import resolver_matches_target, run_resolver
 from .staging import StagingError, stage_candidate, validate_staged_candidate
 
 
-def _stale_managed_packages(target, candidate):
+def ownership_manifest_path(target) -> Path:
+    return Path(target.root) / ".rocm-stack-manager" / "managed-ownership.json"
+
+
+def read_owned_packages(target) -> set[str]:
+    """Return normalized package names previously installed and owned by Manager."""
+
+    path = ownership_manifest_path(target)
+    if not path.is_file():
+        return set()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+        return set()
+    items = payload.get("packages")
+    if not isinstance(items, list):
+        return set()
+    return {normalize_package_name(name) for name in items if isinstance(name, str) and name}
+
+
+def write_owned_packages(target, packages, *, candidate_id=None) -> Path:
+    """Atomically persist the set of managed packages owned by Manager for this target."""
+
+    path = ownership_manifest_path(target)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    normalized = sorted({normalize_package_name(name) for name in packages if name and is_managed_package(name)})
+    payload = {
+        "schema_version": 1,
+        "target_root": str(Path(target.root).expanduser().resolve()),
+        "candidate_id": candidate_id,
+        "updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "packages": normalized,
+    }
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+    return path
+
+
+def _staged_managed_packages(staged) -> set[str]:
+    names = set()
+    for item in getattr(staged, "files", ()) or ():
+        if isinstance(item, dict) and item.get("package") and is_managed_package(item["package"]):
+            names.add(normalize_package_name(item["package"]))
+    return names
+
+
+def _stale_managed_packages(target, candidate, staged=None):
+    owned = read_owned_packages(target)
+    if not owned:
+        return ()
     inventory = collect_inventory(target, candidate)
     if inventory.status != "detected":
         return ()
-    desired = candidate_managed_packages(candidate)
+    desired = candidate_managed_packages(candidate) | _staged_managed_packages(staged)
     stale = {
         package["name"]
         for package in inventory.packages
         if is_managed_package(package.get("name", ""))
+        and normalize_package_name(package["name"]) in owned
         and normalize_package_name(package["name"]) not in desired
     }
     return tuple(sorted(stale, key=str.casefold))
@@ -180,7 +237,7 @@ def apply_install(
         "--no-input",
         *staged.install_command,
     )
-    stale_packages = _stale_managed_packages(target, candidate)
+    stale_packages = _stale_managed_packages(target, candidate, staged)
     output_prefix = ""
     if stale_packages:
         cleanup_command = [str(target.python_executable), "-m", "pip", "uninstall", "--yes", *stale_packages]
@@ -237,6 +294,12 @@ def apply_install(
             output=output_prefix + f"{type(error).__name__}: {error}",
         )
     output = output_prefix + (completed.stdout or "") + (completed.stderr or "")
+    if completed.returncode == 0:
+        write_owned_packages(
+            target,
+            candidate_managed_packages(candidate) | _staged_managed_packages(staged),
+            candidate_id=candidate.get("id"),
+        )
     return InstallResult(
         plan=plan,
         applied=True,
@@ -377,6 +440,13 @@ def apply_restore(target, backup, timeout=3600):
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return InstallResult(plan=plan, applied=True, returncode=1, output=f"{type(error).__name__}: {error}")
+    if completed.returncode == 0:
+        restored_managed = {
+            package_name_from_requirement(req)
+            for req in (getattr(backup, "requirements", ()) or ())
+            if is_managed_package(package_name_from_requirement(req))
+        }
+        write_owned_packages(target, restored_managed, candidate_id=f"backup:{backup.path.name}")
     return InstallResult(
         plan=plan,
         applied=True,
@@ -419,6 +489,13 @@ def apply_extension_restore(target, backup: ExtensionBackupSnapshot, timeout=360
             backup_path=str(backup.path),
             output=f"{type(error).__name__}: {error}",
         )
+    if completed.returncode == 0:
+        restored_managed = {
+            package_name_from_requirement(req)
+            for req in (getattr(backup, "requirements", ()) or ())
+            if is_managed_package(package_name_from_requirement(req))
+        }
+        write_owned_packages(target, restored_managed, candidate_id=f"backup:{backup.path.name}")
     return InstallResult(
         plan=plan,
         applied=True,

@@ -99,6 +99,7 @@ class InstallationError(PlanningError):
 MANAGED_EXACT_NAMES = frozenset(
     {
         "rocm",
+        "rocm-bootstrap",
         "rocm-sdk-core",
         "rocm-sdk-devel",
         "rocm-sdk-libraries",

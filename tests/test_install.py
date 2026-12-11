@@ -306,6 +306,9 @@ class InstallPlanTests(unittest.TestCase):
             root = Path(directory)
             target = self._target(root)
             backup = self._core_backup(root)
+            from rocm_stack_manager.core.install import read_owned_packages, write_owned_packages
+
+            write_owned_packages(target, ("rocm", "torch", "amd-torch-device-gfx1201"))
             with patch("rocm_stack_manager.core.install.collect_inventory", return_value=inventory):
                 with patch("rocm_stack_manager.core.install.stage_candidate", return_value=self._staged(root)):
                     with patch(
@@ -319,6 +322,8 @@ class InstallPlanTests(unittest.TestCase):
                             with patch("rocm_stack_manager.core.install.subprocess.run", return_value=completed) as run:
                                 result = apply_install(target, candidate, backup)
 
+            owned_after = read_owned_packages(target)
+
         self.assertEqual(result.returncode, 0)
         self.assertEqual(run.call_args_list[0].args[0][3], "install")
         self.assertIn("--dry-run", run.call_args_list[0].args[0])
@@ -326,3 +331,68 @@ class InstallPlanTests(unittest.TestCase):
         self.assertIn("amd-torch-device-gfx1201", run.call_args_list[1].args[0])
         self.assertEqual(run.call_args_list[2].args[0][3], "install")
         self.assertIn("Removed stale packages", result.output)
+        self.assertEqual(owned_after, {"rocm", "torch"})
+
+    def test_apply_does_not_remove_unowned_packages_without_ownership_history(self):
+        from rocm_stack_manager.core.install import read_owned_packages
+
+        candidate = {
+            "id": "therock:windows:stable:torch:2.15.0+rocm10.2.0:gfx1100",
+            "artifact_available": True,
+            "python_compatibility": "compatible",
+            "package_specs": ["torch[device-gfx1100]==2.15.0+rocm10.2.0"],
+            "index_url": "https://stable.repo.amd.com/rocm/whl-next/",
+        }
+        completed = type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        inventory = type(
+            "Inventory",
+            (),
+            {
+                "status": "detected",
+                "packages": ({"name": "amd-torch-device-gfx1201", "version": "2.14.0"},),
+            },
+        )()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = self._target(root)
+            backup = self._core_backup(root)
+            with patch("rocm_stack_manager.core.install.collect_inventory", return_value=inventory):
+                with patch("rocm_stack_manager.core.install.stage_candidate", return_value=self._staged(root)):
+                    with patch("rocm_stack_manager.core.install.stage_backup_wheelhouse", return_value=self._archive_stub(root)):
+                        with patch("rocm_stack_manager.core.install.attach_wheelhouse", return_value=backup):
+                            with patch("rocm_stack_manager.core.install.subprocess.run", return_value=completed) as run:
+                                result = apply_install(target, candidate, backup)
+            owned_after = read_owned_packages(target)
+
+        self.assertEqual(result.returncode, 0)
+        # Only resolver dry-run + install; NO uninstall of unowned package!
+        self.assertEqual(len(run.call_args_list), 2)
+        self.assertEqual(owned_after, {"torch"})
+
+    def test_apply_failure_preserves_existing_ownership_manifest(self):
+        from rocm_stack_manager.core.install import read_owned_packages, write_owned_packages
+
+        candidate = {
+            "id": "therock:windows:stable:torch:2.15.0+rocm10.2.0:gfx1100",
+            "artifact_available": True,
+            "python_compatibility": "compatible",
+            "package_specs": ["torch[device-gfx1100]==2.15.0+rocm10.2.0"],
+            "index_url": "https://stable.repo.amd.com/rocm/whl-next/",
+        }
+        resolver_ok = type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        install_fail = type("Completed", (), {"returncode": 1, "stdout": "", "stderr": "boom"})()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = self._target(root)
+            backup = self._core_backup(root)
+            write_owned_packages(target, ("rocm", "torch", "rocm-bootstrap"))
+            with patch("rocm_stack_manager.core.install.collect_inventory", return_value=type("Inv", (), {"status": "detected", "packages": ()})()):
+                with patch("rocm_stack_manager.core.install.stage_candidate", return_value=self._staged(root)):
+                    with patch("rocm_stack_manager.core.install.stage_backup_wheelhouse", return_value=self._archive_stub(root)):
+                        with patch("rocm_stack_manager.core.install.attach_wheelhouse", return_value=backup):
+                            with patch("rocm_stack_manager.core.install.subprocess.run", side_effect=[resolver_ok, install_fail]):
+                                result = apply_install(target, candidate, backup)
+            owned_after = read_owned_packages(target)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(owned_after, {"rocm", "torch", "rocm-bootstrap"})
