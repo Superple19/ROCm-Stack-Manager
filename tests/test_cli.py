@@ -168,6 +168,22 @@ class CliTests(unittest.TestCase):
             self.assertIn("target inventory + Matrix catalog", output.getvalue())
             self.assertIn("Matrix artifacts: not collected", output.getvalue())
 
+    def test_catalog_status_reports_freshness_and_failures(self):
+        import json
+
+        fixture = Path(__file__).parent / "fixtures" / "matrix-bundle-v1" / "data" / "catalog.json"
+        output = io.StringIO()
+        with redirect_stdout(output):
+            result = cli.main(["catalog-status", "--catalog", str(fixture), "--json"])
+
+        self.assertEqual(result, 0)
+        payload = json.loads(output.getvalue())
+        self.assertEqual(payload["path"], str(fixture.resolve()))
+        self.assertEqual(payload["source"], "local file")
+        self.assertEqual(len(payload["catalog_sha256"]), 64)
+        self.assertGreater(payload["artifact_count"], 0)
+        self.assertEqual(payload["timestamp_source"], "generated_at")
+
 
 if __name__ == "__main__":
     unittest.main()

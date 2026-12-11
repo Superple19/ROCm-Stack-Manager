@@ -18,7 +18,13 @@ from .core.adapter import (
     RuntimeAdapter,
     TargetProbeAdapter,
 )
-from .core.catalog import CatalogError, ensure_catalog, iter_candidates, load_catalog
+from .core.catalog import (
+    CatalogError,
+    ensure_catalog,
+    inspect_catalog_state,
+    iter_candidates,
+    load_catalog,
+)
 from .core.backup import BackupError, load_backup, migrate_backup
 from .core.detection import TargetDetectionError
 from .core.hardware import detected_gfx_targets, normalize_gfx, probe_hardware
@@ -195,6 +201,33 @@ def parse_args(argv=None):
     )
     restore.add_argument("--json", action="store_true", dest="json_output")
 
+    catalog_status = subparsers.add_parser(
+        "catalog-status",
+        help="Inspect Matrix catalog freshness, digest, and collection health",
+    )
+    catalog_status_group = catalog_status.add_mutually_exclusive_group()
+    catalog_status_group.add_argument(
+        "--catalog",
+        type=Path,
+        help="Optional local Matrix catalog.json or matrix.json",
+    )
+    catalog_status_group.add_argument(
+        "--catalog-bundle",
+        type=Path,
+        help="Local Matrix catalog bundle ZIP or extracted bundle directory",
+    )
+    catalog_status.add_argument(
+        "--catalog-url",
+        default=None,
+        help="Version-pinned Matrix Release bundle ZIP URL (or ROCM_MATRIX_CATALOG_URL)",
+    )
+    catalog_status.add_argument(
+        "--refresh-catalog",
+        action="store_true",
+        help="Refresh the cached Matrix catalog before inspecting",
+    )
+    catalog_status.add_argument("--json", action="store_true", dest="json_output")
+
     migrate = subparsers.add_parser(
         "migrate-backup",
         help="Convert a legacy backup to the current hashed sidecar format",
@@ -331,6 +364,38 @@ def _operation_exit_code(result):
 def main(argv=None):
     args = parse_args(argv)
     try:
+        if args.command == "catalog-status":
+            catalog_path = ensure_catalog(
+                args.catalog,
+                bundle_path=args.catalog_bundle,
+                base_url=args.catalog_url,
+                refresh=args.refresh_catalog,
+            )
+            source = (
+                args.catalog_url
+                or (str(args.catalog_bundle) if args.catalog_bundle is not None else None)
+                or ("local file" if args.catalog is not None else "cached bundle")
+            )
+            state = inspect_catalog_state(
+                catalog_path,
+                source=source,
+                refreshed=args.refresh_catalog,
+            )
+            if args.json_output:
+                print(json.dumps(state.as_dict(), indent=2, sort_keys=True))
+            else:
+                print(f"Catalog: {state.path}")
+                print(f"Source: {state.source}")
+                print(f"SHA-256: {state.catalog_sha256}")
+                print(f"Timestamp ({state.timestamp_source}): {state.fetched_at or 'unknown'}")
+                if state.artifact_count is not None:
+                    print(f"Artifacts: {state.artifact_count}")
+                if state.cache_age_seconds is not None:
+                    print(f"Age (seconds): {int(state.cache_age_seconds)}")
+                if state.source_failure_count is not None:
+                    failures = ", ".join(state.source_failures) or "none"
+                    print(f"Collection failures: {state.source_failure_count} ({failures})")
+            return 0
         if args.command == "migrate-backup":
             snapshot = migrate_backup(args.backup, args.output, kind=args.kind)
             if args.json_output:
@@ -414,12 +479,13 @@ def main(argv=None):
                 if args.json_output:
                     print(json.dumps(result.as_dict(), indent=2, sort_keys=True))
                 else:
-                    print(f"Target: {result.target_root}")
-                    print(f"Command: {subprocess.list2cmdline(result.command) or 'none'}")
+                    restore_plan = result.plan if isinstance(result, InstallResult) else result
+                    print(f"Target: {restore_plan.target_root}")
+                    print(f"Command: {subprocess.list2cmdline(restore_plan.command) or 'none'}")
                     print("Mode: applied" if args.apply else "Mode: dry-run (pip was not executed)")
-                    for warning in result.warnings:
+                    for warning in restore_plan.warnings:
                         print(f"Warning: {warning}")
-                    if getattr(result, "output", ""):
+                    if isinstance(result, InstallResult) and result.output:
                         print(result.output.rstrip())
                 return _operation_exit_code(result)
 

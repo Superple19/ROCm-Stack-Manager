@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.error import URLError, HTTPError
 from urllib.request import Request, urlopen
@@ -904,6 +905,107 @@ def iter_candidates(
             version_key(item.get("torch_version")),
             item.get("id") or "",
         ),
+    )
+
+
+@dataclass(frozen=True)
+class CatalogState:
+    """Freshness and collection-health summary for one resolved Matrix catalog."""
+
+    path: Path
+    source: str
+    refreshed: bool
+    catalog_sha256: str
+    fetched_at: str | None = None
+    artifact_count: int | None = None
+    cache_age_seconds: float | None = None
+    source_failure_count: int | None = None
+    source_failures: tuple[str, ...] = ()
+    timestamp_source: str = "unknown"
+
+    def as_dict(self):
+        return {
+            "path": str(self.path),
+            "source": self.source,
+            "refreshed": self.refreshed,
+            "catalog_sha256": self.catalog_sha256,
+            "fetched_at": self.fetched_at,
+            "artifact_count": self.artifact_count,
+            "cache_age_seconds": self.cache_age_seconds,
+            "source_failure_count": self.source_failure_count,
+            "source_failures": list(self.source_failures),
+            "timestamp_source": self.timestamp_source,
+        }
+
+
+def inspect_catalog_state(catalog_path, catalog=None, *, source=None, refreshed=False):
+    """Return freshness and collection failure metadata for a loaded catalog."""
+
+    catalog_path = Path(catalog_path).expanduser().resolve()
+    if catalog is None:
+        catalog = load_catalog(catalog_path)
+    catalog_bytes = catalog_path.read_bytes()
+    catalog_sha256 = hashlib.sha256(catalog_bytes).hexdigest()
+    try:
+        catalog_index = json.loads(catalog_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise CatalogError(f"invalid JSON catalog: {catalog_path}") from error
+    manifest = {}
+    manifest_paths = []
+    is_catalog_index = isinstance(catalog_index.get("artifacts"), list)
+    if is_catalog_index:
+        manifest_paths.append(catalog_path.parent / "source-manifest.json")
+        if catalog_path.parent.name == "data":
+            manifest_paths.insert(0, catalog_path.parent.parent / "source-manifest.json")
+    for manifest_path in manifest_paths:
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        break
+    manifest_hash = manifest.get("catalog_sha256")
+    if manifest_hash is not None and manifest_hash != catalog_sha256:
+        raise CatalogError(f"catalog hash does not match source manifest: {catalog_path}")
+    fetched_at = manifest.get("fetched_at") or catalog.get("_catalog_generated_at")
+    timestamp_source = (
+        "fetched_at"
+        if manifest.get("fetched_at")
+        else ("generated_at" if fetched_at else "unknown")
+    )
+    age = None
+    if isinstance(fetched_at, str):
+        try:
+            observed = datetime.fromisoformat(fetched_at.replace("Z", "+00:00"))
+            age = max(0.0, (datetime.now(timezone.utc) - observed).total_seconds())
+        except ValueError:
+            age = None
+    statuses = catalog.get("_collection_statuses")
+    source_failures = []
+    if isinstance(statuses, dict):
+        for status in statuses.values():
+            for result in status.get("results", ()) if isinstance(status, dict) else ():
+                if isinstance(result, dict) and result.get("status") == "failed":
+                    source_failures.append(str(result.get("source_id") or "unknown"))
+        failure_count = len(source_failures)
+    else:
+        failure_count = None
+    return CatalogState(
+        path=catalog_path,
+        source=source or "local file",
+        refreshed=refreshed,
+        catalog_sha256=catalog_sha256,
+        fetched_at=fetched_at,
+        artifact_count=(
+            manifest.get("artifact_count")
+            if manifest.get("artifact_count") is not None
+            else len(catalog_index.get("artifacts", ()))
+            if is_catalog_index
+            else None
+        ),
+        cache_age_seconds=age,
+        source_failure_count=failure_count,
+        source_failures=tuple(sorted(source_failures)),
+        timestamp_source=timestamp_source,
     )
 
 
