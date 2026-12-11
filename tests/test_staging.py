@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,6 +51,57 @@ class StagingTests(unittest.TestCase):
                     target,
                     {"id": "candidate", "package_specs": ["torch==2.12.0"]},
                     runner=lambda *_args, **_kwargs: completed,
+                )
+
+    def test_staging_verifies_resolver_artifact_filename_and_sha256(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = self._target(Path(directory))
+            payload = b"wheel-bytes"
+            digest = hashlib.sha256(payload).hexdigest()
+
+            def runner(command, **_kwargs):
+                destination = Path(command[command.index("--dest") + 1])
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / "torch-2.12.0-cp312-cp312-win_amd64.whl").write_bytes(payload)
+                return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+            expected_artifacts = {
+                "torch": {
+                    "version": "2.12.0",
+                    "url": "https://repo.example/rocm/torch-2.12.0-cp312-cp312-win_amd64.whl",
+                    "filename": "torch-2.12.0-cp312-cp312-win_amd64.whl",
+                    "sha256": digest,
+                }
+            }
+            staged = stage_candidate(
+                target,
+                {"id": "candidate", "package_specs": ["torch==2.12.0"], "index_url": "https://repo.example/rocm/"},
+                runner=runner,
+                expected_artifacts=expected_artifacts,
+            )
+            self.assertEqual(
+                staged.files[0]["source"],
+                "https://repo.example/rocm/torch-2.12.0-cp312-cp312-win_amd64.whl",
+            )
+
+            with self.assertRaisesRegex(StagingError, "sha256 drifted"):
+                stage_candidate(
+                    target,
+                    {"id": "candidate", "package_specs": ["torch==2.12.0"], "index_url": "https://repo.example/rocm/"},
+                    runner=runner,
+                    expected_artifacts={
+                        "torch": {**expected_artifacts["torch"], "sha256": "f" * 64}
+                    },
+                )
+
+            with self.assertRaisesRegex(StagingError, "filename drifted"):
+                stage_candidate(
+                    target,
+                    {"id": "candidate", "package_specs": ["torch==2.12.0"], "index_url": "https://repo.example/rocm/"},
+                    runner=runner,
+                    expected_artifacts={
+                        "torch": {**expected_artifacts["torch"], "filename": "torch-2.12.0-cp311-cp311-win_amd64.whl"}
+                    },
                 )
 
 

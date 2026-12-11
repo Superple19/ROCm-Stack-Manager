@@ -1,3 +1,4 @@
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -97,6 +98,43 @@ class CoreResolverTests(unittest.TestCase):
         self.assertEqual(result.status, "resolver_failed")
         self.assertEqual(result.command, ())
         self.assertIn("artifact evidence only", result.output)
+
+    def test_runner_extracts_resolved_artifacts_url_filename_and_sha256(self):
+        def runner(command, **_kwargs):
+            report_path = Path(command[command.index("--report") + 1])
+            report_path.write_text(
+                json.dumps(
+                    {
+                        "install": [
+                            {
+                                "metadata": {"name": "torch", "version": "2.15.0+rocm10.2.0"},
+                                "download_info": {
+                                    "url": "https://repo.example/rocm/torch-2.15.0%2Brocm10.2.0-cp312-cp312-win_amd64.whl",
+                                    "archive_info": {
+                                        "hashes": {"sha256": "ABCDEF" + "0" * 58},
+                                    },
+                                },
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        result = run_resolver(self.target, self.candidate, runner=runner)
+
+        self.assertEqual(result.status, "resolver_verified")
+        self.assertEqual(result.resolved_packages, {"torch": "2.15.0+rocm10.2.0"})
+        self.assertEqual(
+            result.resolved_artifacts["torch"],
+            {
+                "version": "2.15.0+rocm10.2.0",
+                "url": "https://repo.example/rocm/torch-2.15.0%2Brocm10.2.0-cp312-cp312-win_amd64.whl",
+                "filename": "torch-2.15.0+rocm10.2.0-cp312-cp312-win_amd64.whl",
+                "sha256": "abcdef" + "0" * 58,
+            },
+        )
 
 
 if __name__ == "__main__":

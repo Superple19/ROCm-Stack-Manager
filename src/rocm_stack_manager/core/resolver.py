@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from urllib.parse import unquote, urlparse
 
 from .env import clean_environment
 from .planning import build_install_plan, build_plan_binding, normalize_package_name
@@ -24,6 +25,7 @@ class ResolverResult:
     observed_at: str = ""
     binding: dict = field(default_factory=dict)
     resolved_packages: dict[str, str] = field(default_factory=dict)
+    resolved_artifacts: dict[str, dict] = field(default_factory=dict)
 
     def as_dict(self):
         return {
@@ -40,6 +42,7 @@ class ResolverResult:
             "installation_performed": False,
             "binding": dict(self.binding or {}),
             "resolved_packages": dict(self.resolved_packages or {}),
+            "resolved_artifacts": {k: dict(v) for k, v in (self.resolved_artifacts or {}).items()},
         }
 
 
@@ -47,23 +50,54 @@ def _utc_now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _parse_pip_report(report_path: Path) -> dict[str, str]:
+def _extract_sha256(archive_info: object) -> str | None:
+    if not isinstance(archive_info, dict):
+        return None
+    hashes = archive_info.get("hashes")
+    if isinstance(hashes, dict) and isinstance(hashes.get("sha256"), str) and hashes["sha256"].strip():
+        return hashes["sha256"].strip().lower()
+    raw_hash = archive_info.get("hash")
+    if isinstance(raw_hash, str) and raw_hash.lower().startswith("sha256="):
+        digest = raw_hash.split("=", 1)[1].strip().lower()
+        return digest or None
+    return None
+
+
+def _parse_pip_report(report_path: Path) -> tuple[dict[str, str], dict[str, dict]]:
     if not report_path.is_file():
-        return {}
+        return {}, {}
     try:
         payload = json.loads(report_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {}
+        return {}, {}
     resolved: dict[str, str] = {}
+    artifacts: dict[str, dict] = {}
     for entry in payload.get("install", ()) if isinstance(payload, dict) else ():
-        metadata = entry.get("metadata") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        metadata = entry.get("metadata")
         if not isinstance(metadata, dict):
             continue
         name = metadata.get("name")
         version = metadata.get("version")
-        if name and version:
-            resolved[normalize_package_name(name)] = str(version)
-    return {k: resolved[k] for k in sorted(resolved)}
+        if not (name and version):
+            continue
+        key = normalize_package_name(name)
+        resolved[key] = str(version)
+        download_info = entry.get("download_info")
+        url = download_info.get("url") if isinstance(download_info, dict) and isinstance(download_info.get("url"), str) else None
+        filename = (unquote(Path(urlparse(url).path).name) or None) if url else None
+        sha256 = _extract_sha256(download_info.get("archive_info")) if isinstance(download_info, dict) else None
+        artifacts[key] = {
+            "version": str(version),
+            "url": url,
+            "filename": filename,
+            "sha256": sha256,
+        }
+    return (
+        {k: resolved[k] for k in sorted(resolved)},
+        {k: artifacts[k] for k in sorted(artifacts)},
+    )
 
 
 def build_resolver_command(target, candidate, *, report_path: Path | None = None):
@@ -137,7 +171,10 @@ def run_resolver(
                 observed_at=observed_at,
                 binding=binding,
             )
-        resolved_packages = _parse_pip_report(report_path) if completed.returncode == 0 else {}
+        if completed.returncode == 0:
+            resolved_packages, resolved_artifacts = _parse_pip_report(report_path)
+        else:
+            resolved_packages, resolved_artifacts = {}, {}
     output = ((completed.stdout or "") + (completed.stderr or ""))[-12000:]
     return ResolverResult(
         candidate_id=candidate.get("id", "unknown"),
@@ -149,6 +186,7 @@ def run_resolver(
         observed_at=observed_at,
         binding=binding,
         resolved_packages=resolved_packages,
+        resolved_artifacts=resolved_artifacts,
     )
 
 

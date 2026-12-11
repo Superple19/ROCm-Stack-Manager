@@ -78,11 +78,18 @@ def stage_candidate(
     timeout=1800,
     runner=subprocess.run,
     expected_packages: dict[str, str] | None = None,
+    expected_artifacts: dict[str, dict] | None = None,
 ):
     """Download a candidate and its resolved dependencies into a hash manifest."""
 
     if target.python_executable is None:
         raise StagingError("target Python executable was not found")
+    if expected_artifacts and not expected_packages:
+        expected_packages = {
+            str(name): str(info["version"])
+            for name, info in expected_artifacts.items()
+            if isinstance(info, dict) and info.get("version")
+        }
     if expected_packages and not candidate.get("wheel_urls"):
         sources: tuple[str, ...] = tuple(
             f"{name}=={version}" for name, version in sorted(expected_packages.items())
@@ -168,6 +175,40 @@ def stage_candidate(
             raise StagingError(
                 f"staged artifacts drifted from resolver result: expected {sorted(expected.items())}, got {sorted(actual.items())}"
             )
+    if expected_artifacts:
+        expected_by_pkg = {
+            str(name).casefold().replace("_", "-"): info
+            for name, info in expected_artifacts.items()
+            if isinstance(info, dict)
+        }
+        actual_pkgs = {str(item["package"]).casefold().replace("_", "-") for item in files}
+        if actual_pkgs != set(expected_by_pkg):
+            raise StagingError(
+                f"staged artifact set drifted from resolver result: expected {sorted(expected_by_pkg)}, got {sorted(actual_pkgs)}"
+            )
+        for item in files:
+            pkg_key = str(item["package"]).casefold().replace("_", "-")
+            expected_info = expected_by_pkg[pkg_key]
+            expected_version = expected_info.get("version")
+            if expected_version and str(item["version"]) != str(expected_version):
+                raise StagingError(
+                    f"staged artifact version drifted from resolver result for {pkg_key}: "
+                    f"expected {expected_version}, got {item['version']}"
+                )
+            expected_filename = expected_info.get("filename")
+            if expected_filename and item["filename"] != expected_filename:
+                raise StagingError(
+                    f"staged artifact filename drifted from resolver result for {pkg_key}: "
+                    f"expected {expected_filename}, got {item['filename']}"
+                )
+            expected_sha256 = expected_info.get("sha256")
+            if expected_sha256 and str(item["sha256"]).lower() != str(expected_sha256).lower():
+                raise StagingError(
+                    f"staged artifact sha256 drifted from resolver result for {pkg_key}: "
+                    f"expected {expected_sha256}, got {item['sha256']}"
+                )
+            if item["source"] is None and expected_info.get("url"):
+                item["source"] = expected_info["url"]
     requirements_path.write_text(_requirements(files), encoding="utf-8")
     manifest = {
         "schema_version": 1,
