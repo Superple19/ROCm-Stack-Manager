@@ -4,6 +4,13 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   tests:
     strategy:
@@ -17,10 +24,11 @@ jobs:
         with:
           version: "0.12.10"
           python-version: ${{ matrix.python }}
-      - name: Install project
-        run: uv sync --locked
-      - name: Run tests
-        run: uv run --locked python -m unittest discover -s tests -v
+          enable-cache: true
+      - name: Install project and development tools
+        run: uv sync --locked --extra dev
+      - name: Run tests with coverage
+        run: uv run --locked --extra dev pytest --cov=rocm_stack_manager --cov-report=term-missing:skip-covered
       - name: Compile sources
         run: uv run --locked python -m compileall -q src
       - name: Check diff
@@ -34,18 +42,18 @@ jobs:
         with:
           version: "0.12.10"
           python-version: "3.12"
+          enable-cache: true
       - name: Install project and development tools
         run: uv sync --locked --extra dev
       - name: Ruff lint
-        run: uv run --locked ruff check .
+        run: uv run --locked --extra dev ruff check .
       - name: Ruff format check
         continue-on-error: true
-        run: uv run --locked ruff format --check .
+        run: uv run --locked --extra dev ruff format --check .
       - name: Pyright type check
-        run: uv run --locked pyright
+        run: uv run --locked --extra dev pyright
       - name: Dependency audit
-        continue-on-error: true
-        run: uv run --locked deptry .
+        run: uv run --locked --extra dev deptry src
       - name: Dead-code audit
         continue-on-error: true
-        run: uv run --locked vulture src tests --min-confidence 100 --ignore-names options
+        run: uv run --locked --extra dev vulture src tests --min-confidence 100 --ignore-names options
