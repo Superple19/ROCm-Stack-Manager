@@ -14,6 +14,24 @@ INDEX_FORMAT_VERSION = "1"
 _HASH_CHUNK_SIZE = 1024 * 1024
 _JSON_CHUNK_SIZE = 256 * 1024
 _SQLITE_BATCH_SIZE = 500
+_AVAILABLE_TORCH_DEVICES_QUERY = "SELECT source_id, version FROM available_torch_devices WHERE gfx = ?"
+_TORCH_OBSERVATIONS_SELECT = """
+    SELECT
+        id,
+        platform,
+        channel,
+        rocm_version,
+        version,
+        source_id,
+        record_kind,
+        availability,
+        is_latest,
+        has_available_artifacts,
+        available_python_tags_json,
+        observed_python_tags_json,
+        observed_gfx_targets_json
+    FROM torch_observations
+"""
 
 
 class ObservationIndexError(ValueError):
@@ -221,31 +239,11 @@ class ObservationIndex:
         uri = f"{self.db_path.as_uri()}?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as conn:
             conn.row_factory = sqlite3.Row
-            device_rows = conn.execute(
-                "SELECT source_id, version FROM available_torch_devices WHERE gfx = ?",
-                (gfx,),
-            ).fetchall()
+            device_rows = conn.execute(_AVAILABLE_TORCH_DEVICES_QUERY, (gfx,)).fetchall()
             available_devices = {(row["source_id"], row["version"]) for row in device_rows}
 
             torch_rows = conn.execute(
-                f"""
-                SELECT
-                    id,
-                    platform,
-                    channel,
-                    rocm_version,
-                    version,
-                    source_id,
-                    record_kind,
-                    availability,
-                    is_latest,
-                    has_available_artifacts,
-                    available_python_tags_json,
-                    observed_python_tags_json,
-                    observed_gfx_targets_json
-                FROM torch_observations
-                WHERE {where_sql}
-                """,
+                f"{_TORCH_OBSERVATIONS_SELECT} WHERE {where_sql}",
                 params,
             ).fetchall()
             return [dict(row) for row in torch_rows], available_devices
@@ -265,6 +263,9 @@ def _try_open_existing_index(db_path, *, expected_sha256, expected_schema_versio
             schema_version = int(meta["schema_version"])
             if expected_schema_version is not None and schema_version != expected_schema_version:
                 return None
+            # Prepare the lookup queries to verify their tables and columns without scanning rows.
+            conn.execute(f"{_AVAILABLE_TORCH_DEVICES_QUERY} LIMIT 0", ("",))
+            conn.execute(f"{_TORCH_OBSERVATIONS_SELECT} LIMIT 0")
             sources = {}
             for source_id, payload_json in conn.execute("SELECT source_id, payload_json FROM sources").fetchall():
                 sources[source_id] = json.loads(payload_json)

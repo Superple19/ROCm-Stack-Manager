@@ -1,9 +1,11 @@
 """Tests for streaming package-observations indexing and local SQLite lookup."""
 
+from contextlib import closing
 import hashlib
 import io
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -240,6 +242,28 @@ class ObservationIndexTests(unittest.TestCase):
             rows, devices = rebuilt.query_torch_observations(platform="windows", gfx="gfx1100", channel="stable")
             self.assertEqual(len(rows), 2)
             self.assertIn(("packages-stable", "2.15.0+rocm10.2.0"), devices)
+
+    def test_index_with_missing_lookup_tables_or_columns_is_rebuilt(self):
+        mutations = (
+            "DROP TABLE torch_observations",
+            "DROP TABLE available_torch_devices",
+            "ALTER TABLE torch_observations RENAME COLUMN version TO old_version",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            obs_path = root / "package-observations.json"
+            obs_path.write_bytes(_json_bytes(_sample_observations()))
+            index_dir = root / "indexes"
+            index = open_or_build_observation_index(obs_path, index_dir=index_dir, expected_schema_version=1)
+            for statement in mutations:
+                with self.subTest(statement=statement):
+                    with closing(sqlite3.connect(index.db_path)) as conn:
+                        conn.execute(statement)
+                        conn.commit()
+                    index = open_or_build_observation_index(obs_path, index_dir=index_dir, expected_schema_version=1)
+                    rows, devices = index.query_torch_observations(platform="windows", gfx="gfx1100", channel="stable")
+                    self.assertEqual(len(rows), 2)
+                    self.assertIn(("packages-stable", "2.15.0+rocm10.2.0"), devices)
 
     def test_rejects_invalid_observations_json_and_schema_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:
