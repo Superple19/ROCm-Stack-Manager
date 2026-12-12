@@ -641,8 +641,10 @@ def _python_compatibility(catalog, platform, channel, gfx, python_tag, expected_
         return "unknown"
     if not python_tag:
         return "unknown"
-    source_id = f"packages-{channel}" + ("-linux" if platform == "linux" else "")
-    snapshot = catalog.get("_package_snapshots", {}).get(f"package_snapshots:{source_id.removeprefix('packages-')}")
+    snapshots = catalog.get("_package_snapshots", {})
+    snapshot = snapshots.get(f"package_snapshots:{channel}-{platform}")
+    if not snapshot and platform == "windows":
+        snapshot = snapshots.get(f"package_snapshots:{channel}")
     if not snapshot:
         return "unknown"
     if not expected_versions or any(not version for version in expected_versions.values()):
