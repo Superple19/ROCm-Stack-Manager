@@ -184,6 +184,43 @@ class CliTests(unittest.TestCase):
         self.assertGreater(payload["artifact_count"], 0)
         self.assertEqual(payload["timestamp_source"], "generated_at")
 
+    def test_candidates_cli_queries_v2_bundle_via_sqlite_index(self):
+        import json
+
+        fixture = Path(__file__).parent / "fixtures" / "matrix-bundle-v2"
+        output = io.StringIO()
+        error = io.StringIO()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            comfyui = root / "ComfyUI"
+            comfyui.mkdir()
+            (comfyui / "main.py").write_text("", encoding="utf-8")
+            cache_dir = root / "cache"
+            with (
+                patch("rocm_stack_manager.core.catalog.default_catalog_cache_dir", return_value=cache_dir),
+                patch("rocm_stack_manager.adapters.comfyui.adapter.ComfyUIAdapter.python_tag", return_value="cp312"),
+                redirect_stdout(output),
+                redirect_stderr(error),
+            ):
+                result = cli.main([
+                    "candidates",
+                    "--target",
+                    str(root),
+                    "--catalog-bundle",
+                    str(fixture),
+                    "--platform",
+                    "windows",
+                    "--gfx",
+                    "gfx1100",
+                    "--json",
+                ])
+
+        self.assertEqual(result, 0, error.getvalue())
+        payload = json.loads(output.getvalue())
+        self.assertEqual(len(payload), 1)
+        self.assertEqual(payload[0]["torch_version"], "2.15.0+rocm10.2.0")
+        self.assertEqual(payload[0]["candidate_kind"], "installable")
+
 
 if __name__ == "__main__":
     unittest.main()

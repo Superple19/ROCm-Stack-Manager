@@ -165,7 +165,7 @@ def _cached_bundle_path(cache_root):
         return None
 
 
-def _validate_cached_bundle(catalog_path):
+def _validate_cached_bundle(catalog_path, *, verified_digests=None):
     document = _read_json(catalog_path)
     if "targets" in document:
         _validate_matrix_document(document)
@@ -174,6 +174,7 @@ def _validate_cached_bundle(catalog_path):
     root = _catalog_root(catalog_path)
     has_observations = any(item["id"] == "package_observations" for item in document["artifacts"])
     index_dir = _observation_index_dir(catalog_path) if has_observations else None
+    digests = verified_digests or {}
     for artifact in document["artifacts"]:
         artifact_path = (root / _safe_relative_path(artifact["path"])).resolve()
         try:
@@ -182,7 +183,7 @@ def _validate_cached_bundle(catalog_path):
             raise CatalogError(f"Matrix artifact escapes cache root: {artifact['path']}") from error
         if not artifact_path.is_file():
             raise CatalogError(f"Matrix artifact is missing: {artifact['path']}")
-        digest = canonical_sha256_file(artifact_path)
+        digest = digests.get(artifact_path) or canonical_sha256_file(artifact_path)
         if digest != artifact["sha256"]:
             raise CatalogError(f"Matrix artifact hash mismatch: {artifact['id']}")
         if artifact["id"] == "package_observations":
@@ -289,15 +290,18 @@ def _verify_bundle_directory(root):
     actual = {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
     if actual != expected:
         raise CatalogError("Matrix bundle files do not match its manifest")
+    verified_digests = {}
     for artifact in artifacts:
-        path = root / _safe_relative_path(artifact["path"])
-        if canonical_sha256_file(path) != artifact["sha256"]:
+        path = (root / _safe_relative_path(artifact["path"])).resolve()
+        digest = canonical_sha256_file(path)
+        if digest != artifact["sha256"]:
             raise CatalogError(f"Matrix bundle artifact hash mismatch: {artifact['id']}")
+        verified_digests[path] = digest
     catalog_entry = next((item for item in artifacts if item["id"] == "catalog"), None)
     if catalog_entry is None:
         raise CatalogError("Matrix bundle has no catalog artifact")
     catalog_path = root / _safe_relative_path(catalog_entry["path"])
-    _validate_cached_bundle(catalog_path)
+    _validate_cached_bundle(catalog_path, verified_digests=verified_digests)
     return catalog_path
 
 
