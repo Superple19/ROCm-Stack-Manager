@@ -269,10 +269,10 @@ class CatalogV2Tests(unittest.TestCase):
             resolved_cat = ensure_catalog(bundle_path=zip_path, cache_dir=root / "cache")
             loaded = load_catalog(resolved_cat)
             state = inspect_catalog_state(resolved_cat, loaded, source=str(zip_path))
+            cands = iter_candidates(loaded, platform="windows", gfx="gfx1100", channel="stable", python_tag="cp312")
 
         self.assertEqual(loaded["_comfyui_profile_path"], "bundled:comfyui/profile.json")
         self.assertEqual(state.artifact_count, 5)
-        cands = iter_candidates(loaded, platform="windows", gfx="gfx1100", channel="stable", python_tag="cp312")
         self.assertEqual(len(cands), 1)
         self.assertEqual(cands[0]["candidate_kind"], "installable")
 
