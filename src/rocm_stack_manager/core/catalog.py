@@ -1358,6 +1358,21 @@ def inspect_catalog_state(catalog_path, catalog=None, *, source=None, refreshed=
 def find_candidate(catalog, candidate_id):
     """Find an exact candidate ID, including unavailable artifact records."""
 
+    v2_observations = catalog.get("_package_observations")
+    if isinstance(v2_observations, (ObservationIndex, dict)) and isinstance(candidate_id, str) and ":" in candidate_id:
+        inferred_gfx = candidate_id.rsplit(":", 1)[1]
+        if inferred_gfx:
+            for platform in ("windows", "linux"):
+                for candidate in iter_candidates(
+                    catalog,
+                    platform=platform,
+                    gfx=inferred_gfx,
+                    include_unavailable=True,
+                    include_incompatible=True,
+                ):
+                    if candidate["id"] == candidate_id:
+                        return candidate
+
     for platform in ("windows", "linux"):
         for candidate in iter_candidates(catalog, platform=platform, include_unavailable=True):
             if candidate["id"] == candidate_id:

@@ -14,12 +14,14 @@ import zipfile
 from rocm_stack_manager.core.catalog import (
     CatalogError,
     ensure_catalog,
+    find_candidate,
     iter_candidates,
     load_catalog,
 )
 from rocm_stack_manager.core.observation_index import (
     ObservationIndex,
     ObservationIndexError,
+    _StreamingJsonReader,
     canonical_sha256_file,
     canonical_sha256_stream,
     open_or_build_observation_index,
@@ -360,6 +362,49 @@ class ObservationIndexTests(unittest.TestCase):
             (first_cat.parent / "therock" / "snapshots" / "nightly-linux.json").write_bytes(b"tampered")
             with self.assertRaises(CatalogError):
                 load_catalog(first_cat)
+
+    def test_streaming_reader_handles_small_chunk_boundaries_and_escapes(self):
+        payload = {
+            "generated_at": "2026-12-12T00:00:00Z",
+            "packages": [
+                {
+                    "id": 'therock:windows:stable:torch:2.15.0+"escaped"\nline',
+                    "notes": "unicode-\u2713-nested-[1,2,{\"k\":\"v\"}]",
+                    "artifacts": [{"filename": "a\"b\\c.whl", "availability": "available"}],
+                },
+                {
+                    "id": "therock:linux:nightly:torch:2.16.0",
+                    "artifacts": [],
+                },
+            ],
+            "schema_version": 1,
+            "sources": {"packages-stable-windows": {"url": "https://example.test/whl/"}},
+        }
+        raw = json.dumps(payload, indent=2) + "\n"
+        for chunk_size in (7, 13, 31, 64):
+            with self.subTest(chunk_size=chunk_size):
+                collected = []
+                reader = _StreamingJsonReader(io.StringIO(raw), chunk_size=chunk_size)
+                metadata, saw_packages = reader.read_observations(collected.append)
+                self.assertTrue(saw_packages)
+                self.assertEqual(metadata["schema_version"], 1)
+                self.assertEqual(metadata["sources"], payload["sources"])
+                self.assertEqual(collected, payload["packages"])
+
+    def test_find_candidate_resolves_v2_candidate_id_from_sqlite_index(self):
+        obs = _sample_observations()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            obs_path = root / "package-observations.json"
+            obs_path.write_bytes(_json_bytes(obs))
+            index = open_or_build_observation_index(obs_path, index_dir=root / "indexes", expected_schema_version=1)
+            catalog = {"schema_version": 2, "sources": {}, "targets": [], "_package_observations": index}
+            target_id = "therock:windows:stable:torch:2.15.0+rocm10.2.0:gfx1100"
+            found = find_candidate(catalog, target_id)
+            self.assertEqual(found["id"], target_id)
+            self.assertEqual(found["gfx"], "gfx1100")
+            with self.assertRaises(CatalogError):
+                find_candidate(catalog, "therock:windows:stable:torch:9.9.9:gfx1100")
 
 
 if __name__ == "__main__":
