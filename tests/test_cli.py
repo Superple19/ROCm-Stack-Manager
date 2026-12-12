@@ -195,6 +195,9 @@ class CliTests(unittest.TestCase):
             comfyui = root / "ComfyUI"
             comfyui.mkdir()
             (comfyui / "main.py").write_text("", encoding="utf-8")
+            py_dir = root / "python_env"
+            py_dir.mkdir()
+            (py_dir / "python.exe").write_text("", encoding="utf-8")
             cache_dir = root / "cache"
             with (
                 patch("rocm_stack_manager.core.catalog.default_catalog_cache_dir", return_value=cache_dir),
@@ -220,6 +223,63 @@ class CliTests(unittest.TestCase):
         self.assertEqual(len(payload), 1)
         self.assertEqual(payload[0]["torch_version"], "2.15.0+rocm10.2.0")
         self.assertEqual(payload[0]["candidate_kind"], "installable")
+
+    def test_detect_and_plan_cli_commands_emit_json_and_handle_errors(self):
+        import json
+
+        fixture = Path(__file__).parent / "fixtures" / "matrix-bundle-v2"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            comfyui = root / "ComfyUI"
+            comfyui.mkdir()
+            (comfyui / "main.py").write_text("", encoding="utf-8")
+            py_dir = root / "python_env"
+            py_dir.mkdir()
+            (py_dir / "python.exe").write_text("", encoding="utf-8")
+            cache_dir = root / "cache"
+
+            # detect --json
+            detect_out = io.StringIO()
+            with redirect_stdout(detect_out):
+                rc = cli.main(["detect", "--target", str(root), "--json"])
+            self.assertEqual(rc, 0)
+            detected = json.loads(detect_out.getvalue())
+            self.assertEqual(detected["root"], str(root.resolve()))
+
+            # plan --json against real v2 bundle + SQLite index
+            plan_out = io.StringIO()
+            plan_err = io.StringIO()
+            with (
+                patch("rocm_stack_manager.core.catalog.default_catalog_cache_dir", return_value=cache_dir),
+                patch("rocm_stack_manager.adapters.comfyui.adapter.ComfyUIAdapter.python_tag", return_value="cp312"),
+                redirect_stdout(plan_out),
+                redirect_stderr(plan_err),
+            ):
+                rc = cli.main([
+                    "plan",
+                    "--target",
+                    str(root),
+                    "--catalog-bundle",
+                    str(fixture),
+                    "--platform",
+                    "windows",
+                    "--gfx",
+                    "gfx1100",
+                    "--candidate",
+                    "therock:windows:stable:torch:2.15.0+rocm10.2.0:gfx1100",
+                    "--json",
+                ])
+            self.assertEqual(rc, 0, plan_err.getvalue())
+            plan = json.loads(plan_out.getvalue())
+            self.assertEqual(plan["candidate"]["torch_version"], "2.15.0+rocm10.2.0")
+            self.assertEqual(plan["candidate"]["gfx"], "gfx1100")
+
+            # catalog-status against missing file returns exit code 2 with error on stderr
+            err_out = io.StringIO()
+            with redirect_stderr(err_out):
+                rc = cli.main(["catalog-status", "--catalog", str(root / "missing.json")])
+            self.assertEqual(rc, 2)
+            self.assertTrue(err_out.getvalue().strip())
 
 
 if __name__ == "__main__":
